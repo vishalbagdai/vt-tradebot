@@ -1,0 +1,31 @@
+# Slack app for trade-control commands (see slack_commands.py).
+# Create it at https://api.slack.com/apps -> Create New App -> From a manifest -> paste this file.
+display_information:
+  name: Trade Control
+  description: Stop, pause and resume the options dashboard's trading from Slack.
+features:
+  app_home:
+    messages_tab_enabled: true            # lets you DM commands to the bot
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Trade Control
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write        # thread replies with the acknowledgement
+      - chat:write.customize  # reply as SLACK_BOT_NAME with SLACK_ICON_URL / SLACK_ICON_EMOJI
+      - channels:history  # read commands in public channels the bot is in
+      - groups:history    # ...and private channels
+      - im:history        # ...and DMs to the bot
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+      - message.im
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false
