@@ -50,3 +50,51 @@ SLACK_COMMAND_CHANNEL = get_env(
     "SLACK_COMMAND_CHANNEL",
     required=False
 )
+
+
+# ---------------- SPX iron-condor strategy (spx_condor.py) ----------------
+# Defaults for the automated SPX iron condor (ported from the TAPN "Mr SPX" strategy). Every value below
+# can also be changed on the Strategy page (http://127.0.0.1:8765/strategy); changes made there are saved
+# to spx_strategy_settings.json and override these defaults. Delete that file to return to these values.
+
+# Engine
+SPX_ENGINE_ENABLED = False  # True = scan and manage trades automatically while the dashboard runs
+SPX_LIVE = False            # True = real orders (ALSO needs DRY_RUN=false in .env); False = paper trades only
+
+# Stop loss (new - the original strategy had none)
+SPX_STOP_LOSS_ENABLED = True
+SPX_STOP_LOSS_PCT = 0.20            # close the condor once its open loss reaches this fraction of the basis below
+SPX_STOP_LOSS_BASIS = "max_risk"    # "max_risk" = % of the most the trade can lose; "credit" = % of premium collected
+SPX_STOP_LOSS_CONFIRM_CHECKS = 2    # consecutive checks the loss must stay past the stop (ignores one bad quote)
+
+# Other exits
+SPX_PROFIT_TARGET_PCT = 0.50  # close once this fraction of the premium is captured
+SPX_TIME_EXIT_DTE = -1        # close when days-to-expiry drops to this number; -1 = hold to expiration
+
+# Condor structure
+SPX_SHORT_DELTA = 0.16        # sold strikes (~16% chance of finishing in the money)
+SPX_LONG_DELTA = 0.08         # bought "insurance" strikes
+SPX_MAX_LEG_SPREAD_PCT = 25.0  # skip if any leg's bid/ask spread is wider than this % of its mid
+
+# Entry gates. VIX below SPX_VIX_LOW -> short-dated condor; above SPX_VIX_HIGH -> longer-dated; between -> no trade.
+SPX_VIX_LOW = 15.0
+SPX_VIX_HIGH = 25.0
+SPX_VIX_ENTRY_GATE = 30.0     # no new trades above this VIX (market stress)
+SPX_SHORT_DTE_MIN = 3
+SPX_SHORT_DTE_MAX = 20
+SPX_LONG_DTE_MIN = 20
+SPX_LONG_DTE_MAX = 60
+SPX_BOLLINGER_GATE_ENABLED = True
+SPX_BOLLINGER_PERIOD = 20
+SPX_BOLLINGER_PCTB_LOW = 0.20  # skip when SPX sits near the lower band...
+SPX_BOLLINGER_PCTB_HIGH = 0.80  # ...or near the upper band
+
+# Risk and sizing
+SPX_RISK_PCT_PER_TRADE = 0.03  # max loss of one condor as a fraction of account net-liq
+SPX_MAX_CONTRACTS = 1          # hard cap per trade (DASHBOARD_MAX_CONTRACTS in .env also caps real orders)
+SPX_PAPER_CAPITAL = 50000.0    # account size used for sizing paper trades
+SPX_MAX_DAILY_LOSS = 1000.0    # $ loss in one day (realized + open) that blocks new entries until reset
+
+# Schedule (US/Eastern market hours, Mon-Fri)
+SPX_SCAN_INTERVAL_MINUTES = 30  # how often to look for a new trade while flat
+SPX_MONITOR_SECONDS = 30        # how often to check the open trade

@@ -19,6 +19,9 @@ changed by typing them in Slack (slack_commands.py), by writing commands.json, o
 `python trade_control.py <command>`. Every command is acknowledged on Slack once applied. Orders, blocks,
 control changes and errors are posted to Slack (notify_slack.py) when SLACK_WEBHOOK is set.
 Credentials and API keys are Windows environment variables read through config.py.
+
+The SPX iron-condor strategy (spx_condor.py) runs in the background while the dashboard is up; manage it and
+its settings on the Strategy page at /strategy (see spx_settings.py).
 """
 
 import argparse
@@ -40,6 +43,8 @@ except RuntimeError as exc:  # a required Windows environment variable is missin
 from finnhub_rsi import TIMEFRAMES, FinnhubError, fetch_rsi, fetch_rsi_yahoo
 from notify_slack import flush as flush_slack
 from notify_slack import identity, send_slack, webhook_url
+import spx_settings
+from spx_condor import SpxCondorEngine
 from slack_commands import SlackCommandListener
 from spx_options_data import INDICES, VOL_INDEX_FOR, VOL_INDICES, collect_report, resolve_symbol
 from tasty_trading import TastyError, TastyTrader, TradingDisabled
@@ -50,6 +55,7 @@ EMA_PERIODS = (20, 50, 100, 200)
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "dashboard.html"
+STRATEGY_PAGE = HERE / "strategy.html"
 TRADE_TOKEN = secrets.token_urlsafe(24)  # per server run; embedded in the page, required on trading calls
 MAX_BODY = 16 * 1024
 trader = TastyTrader()
@@ -66,6 +72,7 @@ def _auth_alert(exc):
 
 
 trader.on_auth_error = _auth_alert
+engine = SpxCondorEngine(trader, control)
 
 
 def describe_ticket(ticket):
@@ -106,10 +113,20 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         params = parse_qs(url.query)
 
-        if url.path in ("/", "/index.html"):
-            # Read on every request so edits to dashboard.html show up on refresh.
-            page = PAGE.read_text(encoding="utf-8").replace("__TRADE_TOKEN__", TRADE_TOKEN)
+        if url.path in ("/", "/index.html", "/strategy"):
+            # Read on every request so edits to the page show up on refresh.
+            path = STRATEGY_PAGE if url.path == "/strategy" else PAGE
+            page = path.read_text(encoding="utf-8").replace("__TRADE_TOKEN__", TRADE_TOKEN)
             self._send(200, page, "text/html; charset=utf-8")
+        elif url.path.startswith("/api/spx/"):
+            if not self._trusted(require_token=True):
+                return
+            if url.path == "/api/spx/state":
+                self._spx_guard(engine.snapshot)
+            elif url.path == "/api/spx/settings":
+                self._spx_guard(spx_settings.describe)
+            else:
+                self._json(404, {"error": "not found"})
         elif url.path.startswith("/api/tasty/"):
             if not self._trusted(require_token=True):
                 return
@@ -249,6 +266,51 @@ class Handler(BaseHTTPRequestHandler):
 
         self._tasty_guard(place, alert=f"Order failed: {summary}")
 
+    # ---------------- SPX strategy ----------------
+    def _spx_guard(self, fn):
+        try:
+            self._json(200, fn())
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            traceback.print_exc()
+            self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _spx_post(self, path, body):
+        if path == "/api/spx/settings":
+            def save():
+                before = spx_settings.load()
+                values = spx_settings.save(body.get("values") or {})
+                changed = [s["label"] for s in spx_settings.SPEC if before[s["key"]] != values[s["key"]]]
+                if changed:
+                    engine.log("info", f"Settings changed on the Strategy page: {', '.join(changed)}.",
+                               slack=True)
+                return spx_settings.describe()
+            self._spx_guard(save)
+        elif path == "/api/spx/settings/reset":
+            def reset():
+                spx_settings.reset()
+                engine.log("info", "Settings reset to the config.py defaults.", slack=True)
+                return spx_settings.describe()
+            self._spx_guard(reset)
+        elif path == "/api/spx/scan":
+            execute = body.get("execute") is True
+            if execute and body.get("confirm") is not True:
+                self._json(400, {"error": "trade not confirmed"})
+                return
+            self._spx_guard(lambda: engine.scan(execute=execute))
+        elif path == "/api/spx/check":
+            self._spx_guard(lambda: {"check": engine.check_position(force=True)})
+        elif path == "/api/spx/close":
+            if body.get("confirm") is not True:
+                self._json(400, {"error": "close not confirmed"})
+                return
+            self._spx_guard(engine.close_now)
+        elif path == "/api/spx/reset-breaker":
+            self._spx_guard(lambda: engine.reset_breaker() or {"ok": True})
+        else:
+            self._json(404, {"error": "not found"})
+
     def _tasty_get(self, path):
         if path == "/api/tasty/status":
             self._json(200, trader.status())
@@ -261,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
-        if not url.path.startswith("/api/tasty/"):
+        if not url.path.startswith(("/api/tasty/", "/api/spx/")):
             self._json(404, {"error": "not found"})
             return
         if not self._trusted(require_token=True):
@@ -279,7 +341,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid JSON"})
             return
 
-        if url.path == "/api/tasty/preview":
+        if url.path.startswith("/api/spx/"):
+            self._spx_post(url.path, body)
+        elif url.path == "/api/tasty/preview":
             self._tasty_guard(lambda: trader.preview(body))
         elif url.path == "/api/tasty/place":
             if body.get("confirm") is not True:
@@ -327,6 +391,13 @@ def main():
     who = " ".join(identity().values())
     print(f"Slack notifications: {('on' + (f' as {who}' if who else '')) if webhook_url() else 'off (SLACK_WEBHOOK environment variable is blank)'}",
           flush=True)
+    spx = spx_settings.load()
+    print(f"SPX condor strategy: {'automatic' if spx['SPX_ENGINE_ENABLED'] else 'manual (automatic trading off)'}, "
+          f"{engine.mode(spx)['label']}, stop loss "
+          + (f"{spx['SPX_STOP_LOSS_PCT'] * 100:g}% of {spx['SPX_STOP_LOSS_BASIS'].replace('_', ' ')}"
+             if spx["SPX_STOP_LOSS_ENABLED"] else "off")
+          + f" - manage it at {url}/strategy", flush=True)
+    engine.start()
     watcher = CommandWatcher(control)
     watcher.start()
     slack_listener = SlackCommandListener(control)
@@ -339,6 +410,7 @@ def main():
         print("\nStopping.")
     finally:
         watcher.stop()
+        engine.stop()
         slack_listener.stop()
         server.server_close()
         flush_slack(5)  # deliver anything still queued before the process exits

@@ -1,2 +1,4 @@
 .env
 __pycache__/
+spx_condor.db
+spx_strategy_settings.json
