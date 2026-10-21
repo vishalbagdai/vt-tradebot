@@ -24,6 +24,8 @@ The SPX iron-condor strategy (spx_condor.py) runs in the background while the da
 its settings on the Strategy page at /strategy (see spx_settings.py).
 The momentum scaling strategy on SPY / QQQ / TQQQ shares (momentum_scaling.py) runs alongside it; manage it on the
 Momentum page at /momentum (see momentum_settings.py).
+The Strategy Builder (strategy_builder/) runs a configurable rule-based strategy - momentum, day/swing trading,
+trend following, mean reversion or custom rules - built and managed on the Strategy Builder page at /builder.
 
 Everything is also recorded in the MySQL trade database (tradebot_db.py): this run, strategy scans and trades,
 every order sent from the ticket (including dry runs, previews, blocks and rejections), settings and control
@@ -53,6 +55,9 @@ import momentum_settings
 import spx_settings
 import tradebot_db
 from momentum_scaling import MomentumEngine
+from strategy_builder import config as builder_config
+from strategy_builder.engine import BuilderEngine
+from strategy_builder.web.api import BuilderApi, render_page as render_builder_page
 from spx_condor import SpxCondorEngine
 from slack_commands import SlackCommandListener
 from spx_options_data import INDICES, VOL_INDEX_FOR, VOL_INDICES, collect_report, resolve_symbol
@@ -85,6 +90,8 @@ def _auth_alert(exc):
 trader.on_auth_error = _auth_alert
 engine = SpxCondorEngine(trader, control)
 momentum = MomentumEngine(trader, control)
+builder = BuilderEngine(trader, control)
+builder_api = BuilderApi(builder)
 
 
 def _order_mode():
@@ -130,7 +137,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         params = parse_qs(url.query)
 
-        if url.path in ("/", "/index.html", "/strategy", "/momentum", "/usage"):
+        if url.path == "/builder":
+            self._send(200, render_builder_page(TRADE_TOKEN), "text/html; charset=utf-8")
+        elif url.path in ("/", "/index.html", "/strategy", "/momentum", "/usage"):
             # Read on every request so edits to the page show up on refresh.
             path = {"/strategy": STRATEGY_PAGE, "/momentum": MOMENTUM_PAGE, "/usage": USAGE_PAGE}.get(url.path, PAGE)
             page = path.read_text(encoding="utf-8").replace("__TRADE_TOKEN__", TRADE_TOKEN)
@@ -150,6 +159,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._spx_guard(spx_settings.describe)
             else:
                 self._json(404, {"error": "not found"})
+        elif url.path.startswith("/api/builder/"):
+            if self._trusted(require_token=True):
+                self._json(*builder_api.get(url.path))
         elif url.path.startswith("/api/momentum/"):
             if not self._trusted(require_token=True):
                 return
@@ -394,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
-        if not url.path.startswith(("/api/tasty/", "/api/spx/", "/api/momentum/")):
+        if not url.path.startswith(("/api/tasty/", "/api/spx/", "/api/momentum/", "/api/builder/")):
             self._json(404, {"error": "not found"})
             return
         if not self._trusted(require_token=True):
@@ -416,6 +428,8 @@ class Handler(BaseHTTPRequestHandler):
             self._spx_post(url.path, body)
         elif url.path.startswith("/api/momentum/"):
             self._momentum_post(url.path, body)
+        elif url.path.startswith("/api/builder/"):
+            self._json(*builder_api.post(url.path, body))
         elif url.path == "/api/tasty/preview":
             self._tasty_guard(lambda: tradebot_db.place_order(trader, body, call=trader.preview, source="manual",
                                                               purpose="preview", mode="paper"))
@@ -476,6 +490,10 @@ def main():
           f"{momentum.mode(mom)['label']}, {'/'.join(momentum_settings.symbols(mom))}, daily limits "
           f"-${mom['MOM_DAILY_MAX_LOSS']:,.0f} / +${mom['MOM_DAILY_MAX_PROFIT']:,.0f} - manage it at {url}/momentum",
           flush=True)
+    bst = builder_config.build_strategy(builder_config.load())
+    print(f"Strategy Builder: {bst['strategy_label']} on {bst['timeframe']} candles, {'/'.join(bst['tickers'])}, "
+          f"{'auto' if bst['trading_mode']['enable_auto_trading'] else 'manual (auto trading off)'}, "
+          f"{builder.mode(bst)['label']} - manage it at {url}/builder", flush=True)
     tradebot_db.init(wait=5)
     tradebot_db.set_mode_provider(lambda: engine.mode(spx_settings.load()))
     tradebot_db.start_run(trader, spx)
@@ -483,6 +501,8 @@ def main():
     print(tradebot_db.status_line(), flush=True)
     engine.start()
     momentum.start()
+    if not builder.start():
+        print("Strategy Builder: NOT started - another process is already running it.", flush=True)
     watcher = CommandWatcher(control)
     watcher.start()
     slack_listener = SlackCommandListener(control)
@@ -497,6 +517,7 @@ def main():
         watcher.stop()
         engine.stop()
         momentum.stop()
+        builder.stop()
         slack_listener.stop()
         server.server_close()
         tradebot_db.end_run()

@@ -8,3 +8,7 @@ mysql_pending.tmp
 momentum_scaling.db
 momentum_strategy_settings.json
 momentum_strategy_settings.tmp
+builder.db
+builder.lock
+builder_settings.json
+builder_settings.tmp
