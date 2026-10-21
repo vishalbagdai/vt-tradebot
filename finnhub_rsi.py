@@ -10,6 +10,7 @@ import time
 from itertools import dropwhile
 
 import requests
+from api_usage import tracked_request
 
 
 class FinnhubError(RuntimeError):
@@ -62,7 +63,8 @@ def fetch_rsi(
     http = session or requests
 
     try:
-        resp = http.get(base_url, params=params, headers={"X-Finnhub-Token": token}, timeout=timeout)
+        resp = tracked_request("Finnhub", "GET /indicator", http.get, base_url, params=params,
+                       headers={"X-Finnhub-Token": token}, timeout=timeout)
     except requests.RequestException as exc:
         raise FinnhubError(f"Network error contacting Finnhub: {exc}") from exc
 
@@ -209,7 +211,8 @@ def fetch_rsi_yahoo(
 
     http = session or requests
     try:
-        resp = http.get(
+        resp = tracked_request(
+            "Yahoo Finance", "GET /v8/finance/chart", http.get,
             f"https://query2.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(yahoo_symbol)}",
             params=params,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36"},

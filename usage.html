@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Usage</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f7;
+    --surface: #fcfcfb;
+    --surface-2: #f2f1ed;
+    --ink: #0b0b0b;
+    --ink-2: #52514e;
+    --muted: #6f6d68;
+    --border: rgba(11, 11, 11, 0.10);
+    --accent: #2a78d6;
+    --accent-wash: rgba(42, 120, 214, 0.10);
+    --warning: #a45b00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0d0d0d;
+      --surface: #1a1a19;
+      --surface-2: #232321;
+      --ink: #ffffff;
+      --ink-2: #c3c2b7;
+      --muted: #a09e97;
+      --border: rgba(255, 255, 255, 0.10);
+      --accent: #3987e5;
+      --accent-wash: rgba(57, 135, 229, 0.16);
+      --warning: #fab219;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface: #1a1a19;
+    --surface-2: #232321;
+    --ink: #ffffff;
+    --ink-2: #c3c2b7;
+    --muted: #a09e97;
+    --border: rgba(255, 255, 255, 0.10);
+    --accent: #3987e5;
+    --accent-wash: rgba(57, 135, 229, 0.16);
+    --warning: #fab219;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 18px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 22px; font-weight: 650; margin: 0; }
+  .sub, .stamp { color: var(--muted); }
+  .sub { margin-top: 3px; }
+  .head-tools { display: flex; align-items: center; gap: 8px; }
+  a, button { font: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .button, .link-button {
+    border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px;
+    background: var(--surface); color: var(--ink-2); cursor: pointer; text-decoration: none;
+  }
+  .button:hover, .link-button:hover { color: var(--ink); text-decoration: none; }
+  .button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .button.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+  .button:disabled { opacity: .65; cursor: progress; }
+  .summary {
+    display: flex; align-items: end; justify-content: space-between; gap: 16px;
+    margin: 28px 0 12px; padding: 16px 0; border-block: 1px solid var(--border);
+  }
+  .total-label { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+  .total { font-size: 28px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stamp { font-size: 12px; text-align: right; }
+  .message { min-height: 22px; margin: 12px 0; color: var(--warning); }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { padding: 11px 14px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 12px; font-weight: 600; background: var(--surface-2); }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.count { text-align: right; font-variant-numeric: tabular-nums; }
+  td.provider { font-weight: 650; white-space: nowrap; }
+  td.request { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
+  td.last { color: var(--muted); white-space: nowrap; }
+  .empty { padding: 32px 16px; color: var(--muted); text-align: center; }
+  @media (max-width: 640px) {
+    .wrap { padding: 16px 12px 32px; }
+    .summary { align-items: start; flex-direction: column; }
+    .stamp { text-align: left; }
+    th, td { padding: 10px 9px; }
+    th:last-child, td.last { display: none; }
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <div>
+      <h1>API Usage</h1>
+      <div class="sub">Recorded provider requests</div>
+    </div>
+    <div class="head-tools">
+      <a class="link-button" href="/">Options dashboard</a>
+      <a class="link-button" href="/strategy">SPX strategy</a>
+      <button class="button primary" id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+  <section class="summary" aria-live="polite">
+    <div>
+      <div class="total-label">All recorded requests</div>
+      <div class="total" id="total">--</div>
+    </div>
+    <div class="stamp" id="stamp">Loading counts…</div>
+  </section>
+  <div class="message" id="message" role="status"></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Provider</th><th scope="col">Request</th><th scope="col" style="text-align:right">Total</th><th scope="col" style="text-align:right">Today (UTC)</th><th scope="col">Last request</th></tr></thead>
+      <tbody id="rows"><tr><td class="empty" colspan="5">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script>
+  const root = document.documentElement;
+  const savedTheme = localStorage.getItem("od.theme");
+  if (savedTheme === "light" || savedTheme === "dark") root.dataset.theme = savedTheme;
+
+  const number = new Intl.NumberFormat();
+  const rows = document.getElementById("rows");
+  const total = document.getElementById("total");
+  const stamp = document.getElementById("stamp");
+  const message = document.getElementById("message");
+  const refresh = document.getElementById("refresh");
+
+  function cell(row, value, className) {
+    const td = document.createElement("td");
+    td.textContent = value;
+    if (className) td.className = className;
+    row.append(td);
+  }
+
+  async function loadCounts() {
+    refresh.disabled = true;
+    message.textContent = "";
+    stamp.textContent = "Refreshing from MySQL…";
+    try {
+      const response = await fetch("/api/usage-counts", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const requests = data.requests || [];
+      const count = requests.reduce((sum, item) => sum + Number(item.total_requests || 0), 0);
+      total.textContent = number.format(count);
+      rows.replaceChildren();
+      if (!requests.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.className = "empty";
+        td.colSpan = 5;
+        td.textContent = "No provider requests have been recorded.";
+        tr.append(td);
+        rows.append(tr);
+      } else {
+        for (const item of requests) {
+          const tr = document.createElement("tr");
+          cell(tr, item.provider, "provider");
+          cell(tr, item.request_name, "request");
+          cell(tr, number.format(Number(item.total_requests || 0)), "count");
+          cell(tr, number.format(Number(item.today_requests || 0)), "count");
+          const date = item.last_request ? new Date(`${String(item.last_request).replace(" ", "T")}Z`) : null;
+          cell(tr, date && !Number.isNaN(date.valueOf()) ? date.toLocaleString() : "—", "last");
+          rows.append(tr);
+        }
+      }
+      stamp.textContent = `Updated ${new Date().toLocaleString()}`;
+    } catch (error) {
+      message.textContent = `Could not load request counts: ${error.message}`;
+      stamp.textContent = "Database unavailable";
+      rows.replaceChildren();
+      total.textContent = "--";
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+
+  refresh.addEventListener("click", loadCounts);
+  loadCounts();
+</script>
+</body>
+</html>

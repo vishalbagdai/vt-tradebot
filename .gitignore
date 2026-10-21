@@ -2,3 +2,9 @@
 __pycache__/
 spx_condor.db
 spx_strategy_settings.json
+mysql_pending.jsonl
+mysql_failed.jsonl
+mysql_pending.tmp
+momentum_scaling.db
+momentum_strategy_settings.json
+momentum_strategy_settings.tmp

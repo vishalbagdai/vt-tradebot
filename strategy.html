@@ -86,6 +86,7 @@
   header.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
   h1 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
   .stamp { color: var(--muted); font-size: 13px; }
+  .stamp.db-warn { color: var(--warning-ink); }
   .head-tools { display: flex; gap: 8px; align-items: center; }
   .icon-btn, .btn {
     border: 1px solid var(--border); background: var(--surface); color: var(--ink-2);
@@ -219,9 +220,12 @@
     <div>
       <h1>SPX Iron Condor</h1>
       <div class="stamp" id="stamp">Loading…</div>
+      <div class="stamp" id="db-status" title="MySQL trade database (tradebot_db.py)"></div>
     </div>
     <div class="head-tools">
       <a class="btn" href="/">← Options dashboard</a>
+      <a class="btn" href="/momentum">Momentum strategy</a>
+      <a class="btn" href="/usage">API usage</a>
       <button class="icon-btn" id="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
     </div>
   </header>
@@ -348,9 +352,23 @@
   let state = null;
   let settings = null;
 
+  function renderDatabase(db) {
+    const line = $("db-status");
+    if (!db) { line.textContent = ""; return; }
+    const pending = `${db.pending} write${db.pending === 1 ? "" : "s"} pending`;
+    line.textContent = !db.enabled ? `Database: off - ${db.error}`
+      : db.state === "connected" ? `Database: connected / ${pending}`
+      : db.state === "connecting" ? `Database: connecting / ${pending}`
+      : `Database: UNAVAILABLE / ${pending} (trading continues)`;
+    if (db.failed) line.textContent += ` / ${db.failed} rejected`;
+    line.title = db.error ? `MySQL trade database: ${db.error}` : "MySQL trade database (tradebot_db.py)";
+    line.classList.toggle("db-warn", db.enabled && (db.state === "unavailable" || db.failed > 0));
+  }
+
   function renderState(s) {
     state = s;
     $("stamp").textContent = `${s.mode} · ${s.market.time_et} · updated ${new Date().toLocaleTimeString()}`;
+    renderDatabase(s.database);
 
     const banners = $("banners");
     banners.replaceChildren();

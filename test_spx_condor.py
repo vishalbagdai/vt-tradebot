@@ -85,7 +85,8 @@ class FakeTrader:
             return {"id": order_id, "status": "Live"}
         t = self.placed[-1]
         # Report the whole net limit price as the first leg's fill and 0 on the others.
-        legs = [{"action": l["action"], "fills": [{"price": 0.0, "quantity": t["quantity"]}]} for l in t["legs"]]
+        legs = [{"symbol": l["symbol"], "action": l["action"], "fills": [{"price": 0.0, "quantity": t["quantity"]}]}
+                for l in t["legs"]]
         legs[0]["fills"][0]["price"] = t["price"]
         return {"id": order_id, "status": "Filled", "legs": legs}
 

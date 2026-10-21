@@ -40,6 +40,7 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import requests
+from api_usage import tracked_request
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -120,15 +121,19 @@ class Collector:
     def fetch_yahoo(self):
         s = _new_session()
         try:
-            s.get("https://fc.yahoo.com", timeout=TIMEOUT)  # sets the consent cookie; 404 is expected
-            crumb = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=TIMEOUT).text.strip()
+            tracked_request("Yahoo Finance", "GET consent cookie", s.get,
+                            "https://fc.yahoo.com", timeout=TIMEOUT)  # 404 is expected
+            crumb = tracked_request("Yahoo Finance", "GET /v1/test/getcrumb", s.get,
+                                    "https://query2.finance.yahoo.com/v1/test/getcrumb",
+                                    timeout=TIMEOUT).text.strip()
             if not crumb or "<" in crumb:
                 raise ValueError("could not obtain Yahoo crumb")
             url = f"https://query2.finance.yahoo.com/v7/finance/options/{requests.utils.quote(self.cfg['yahoo'])}"
 
             def chain(expiry=None):
                 params = {"crumb": crumb, **({"date": expiry} if expiry else {})}
-                r = s.get(url, params=params, timeout=TIMEOUT)
+                r = tracked_request("Yahoo Finance", "GET /v7/finance/options", s.get, url,
+                                    params=params, timeout=TIMEOUT)
                 r.raise_for_status()
                 result = r.json()["optionChain"]["result"]
                 if not result:
@@ -177,8 +182,9 @@ class Collector:
     # ------------------------------------------------------------------ #
     def _alphaquery(self):
         s = _new_session()
-        r = s.get("https://www.alphaquery.com/data/iv-history",
-                  params={"symbol": self.cfg["symbol"], "days": 365}, timeout=TIMEOUT)
+        r = tracked_request("AlphaQuery", "GET /data/iv-history", s.get,
+                    "https://www.alphaquery.com/data/iv-history",
+                    params={"symbol": self.cfg["symbol"], "days": 365}, timeout=TIMEOUT)
         r.raise_for_status()
         df = pd.read_csv(io.StringIO(r.text))
         df.columns = [c.strip().lower() for c in df.columns]
@@ -192,7 +198,9 @@ class Collector:
 
     def _vol_index_history(self, index):
         s = _new_session()
-        r = s.get(f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{index}_History.csv", timeout=TIMEOUT)
+        r = tracked_request("CBOE", "GET /us_indices/daily_prices/*_History.csv", s.get,
+                    f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{index}_History.csv",
+                    timeout=TIMEOUT)
         r.raise_for_status()
         df = pd.read_csv(io.StringIO(r.text))
         value_col = "CLOSE" if "CLOSE" in df.columns else df.columns[-1]  # GVZ/OVX files are DATE,<NAME>
@@ -208,15 +216,18 @@ class Collector:
         """Latest value of the vol index: Yahoo chart (intraday) first, then CBOE delayed quote."""
         s = _new_session()
         try:
-            r = s.get(f"https://query2.finance.yahoo.com/v8/finance/chart/%5E{index}",
-                      params={"range": "1d", "interval": "1d"}, timeout=TIMEOUT)
+            r = tracked_request("Yahoo Finance", "GET /v8/finance/chart (volatility index)", s.get,
+                                f"https://query2.finance.yahoo.com/v8/finance/chart/%5E{index}",
+                                params={"range": "1d", "interval": "1d"}, timeout=TIMEOUT)
             r.raise_for_status()
             meta = r.json()["chart"]["result"][0]["meta"]
             return {"value": meta["regularMarketPrice"] / 100.0, "source": f"Yahoo ^{index}",
                     "as_of": datetime.fromtimestamp(meta["regularMarketTime"]).isoformat(timespec="minutes")}
         except Exception as exc:
             self.note(f"{index} live quote", "fallback", f"Yahoo failed ({exc}); trying CBOE")
-        r = s.get(f"https://cdn.cboe.com/api/global/delayed_quotes/quotes/_{index}.json", timeout=TIMEOUT)
+        r = tracked_request("CBOE", "GET /delayed_quotes/quotes", s.get,
+                    f"https://cdn.cboe.com/api/global/delayed_quotes/quotes/_{index}.json",
+                    timeout=TIMEOUT)
         r.raise_for_status()
         data = r.json()["data"]
         return {"value": float(data["current_price"]) / 100.0, "source": f"CBOE {index}",
@@ -257,7 +268,9 @@ class Collector:
         token = os.environ.get("TASTYTRADE_SESSION_TOKEN")
         headers = {"Authorization": token} if token else {}
         s = _new_session()
-        r = s.get(f"https://api.tastytrade.com/option-chains/{self.cfg['symbol']}", headers=headers, timeout=TIMEOUT)
+        r = tracked_request("Tastytrade", "GET /option-chains", s.get,
+                    f"https://api.tastytrade.com/option-chains/{self.cfg['symbol']}",
+                    headers=headers, timeout=TIMEOUT)
         if r.status_code in (401, 403):
             raise PermissionError(f"HTTP {r.status_code}: authentication required")
         r.raise_for_status()
@@ -279,7 +292,9 @@ class Collector:
 
     def _cboe_chain(self):
         s = _new_session()
-        r = s.get(f"https://cdn.cboe.com/api/global/delayed_quotes/options/{self.cfg['cboe']}.json", timeout=TIMEOUT)
+        r = tracked_request("CBOE", "GET /delayed_quotes/options", s.get,
+                    f"https://cdn.cboe.com/api/global/delayed_quotes/options/{self.cfg['cboe']}.json",
+                    timeout=TIMEOUT)
         if r.status_code in (403, 404):
             raise ValueError(f"CBOE has no option chain for {self.cfg['cboe']}")
         r.raise_for_status()
@@ -392,8 +407,9 @@ class Collector:
             ],
         }
         s = _new_session()
-        r = s.post(f"https://api.finra.org/data/group/otcMarket/name/{dataset}", json=payload,
-                   headers={"Accept": "application/json"}, timeout=TIMEOUT)
+        r = tracked_request("FINRA", f"POST /data/group/otcMarket/name/{dataset}", s.post,
+                    f"https://api.finra.org/data/group/otcMarket/name/{dataset}", json=payload,
+                    headers={"Accept": "application/json"}, timeout=TIMEOUT)
         if r.status_code == 204 or not r.text.strip():
             return pd.DataFrame()
         r.raise_for_status()

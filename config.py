@@ -98,3 +98,54 @@ SPX_MAX_DAILY_LOSS = 1000.0    # $ loss in one day (realized + open) that blocks
 # Schedule (US/Eastern market hours, Mon-Fri)
 SPX_SCAN_INTERVAL_MINUTES = 30  # how often to look for a new trade while flat
 SPX_MONITOR_SECONDS = 30        # how often to check the open trade
+
+
+# ---------------- Momentum scaling strategy (momentum_scaling.py) ----------------
+# Tom Hougaard-style momentum pyramiding on SPY / QQQ / TQQQ shares: small test entry once momentum is visible,
+# add bigger size only while the trade works, exit everything the moment momentum dies, and stop for the day at
+# either daily limit. Every value can also be changed on the Momentum page (http://127.0.0.1:8765/momentum);
+# changes are saved to momentum_strategy_settings.json on top of these defaults.
+
+# Engine
+MOM_ENGINE_ENABLED = False  # True = scan, scale and exit automatically while the dashboard runs
+MOM_LIVE = False            # True = real orders (ALSO needs DRY_RUN=false in .env); False = paper trades only
+
+# Markets
+MOM_TRADE_SPY = True
+MOM_TRADE_QQQ = True
+MOM_TRADE_TQQQ = True
+MOM_DIRECTION = "long_only"  # "long_only" or "both" (shorting needs a margin account)
+MOM_MAX_OPEN_POSITIONS = 1   # SPY/QQQ/TQQQ move together, so one at a time by default
+
+# Daily limits (realized + open P&L, reset at midnight US/Eastern)
+MOM_DAILY_MAX_LOSS = 100.0    # at -$100 everything is closed and trading stops for the day
+MOM_DAILY_MAX_PROFIT = 100.0  # at +$100 everything is closed and trading stops for the day
+MOM_MAX_TRADES_PER_DAY = 10   # no new entries once this many trades were opened today (0 = no limit)
+MOM_MAX_LOSING_TRADES_PER_DAY = 3  # no new entries after this many losing trades today (0 = no limit)
+
+# Momentum signals (on closed candles)
+MOM_CANDLE_INTERVAL = "1m"   # "1m", "2m" or "5m"
+MOM_LOOKBACK_BARS = 20       # bars that define the range being broken out of, and the average candle size
+MOM_ACCEL_MULT = 1.8         # acceleration candle = range at least this many times the average range
+MOM_MIN_BODY_PCT = 0.55      # signal candles need a body at least this share of their range
+MOM_MIN_SIGNALS = 1          # how many of the four signals must agree before entering
+
+# Entry and sizing
+MOM_INITIAL_RISK_USD = 20.0  # the test position loses at most about this much if its stop is hit
+MOM_STOP_ATR_MULT = 1.0      # initial stop = beyond the signal candle, at least this many average ranges away
+MOM_MAX_POSITION_USD = 25000.0  # cap on one position's total value (all adds included)
+MOM_MAX_SHARES = 500         # cap on one position's total shares
+
+# Scaling (pyramiding)
+MOM_MAX_ADDS = 3             # adds after the first entry
+MOM_SCALE_MULT = 1.5         # each add is this many times the previous one (always strictly larger)
+MOM_SCALE_STEP_ATR = 0.75    # price must have moved this many average ranges past the last fill to add
+MOM_ADD_STOP_ATR = 0.5       # after an add, the whole position's stop moves to this many ranges behind the add
+
+# Exits
+MOM_FOLLOW_THROUGH_BARS = 3  # the test entry must gain half an average range within this many bars or it's cut
+MOM_STALL_BARS = 4           # exit when no new high (low for shorts) in this many bars
+MOM_FLATTEN_MINUTES = 5      # close everything this many minutes before the 16:00 ET close
+
+# Schedule
+MOM_MONITOR_SECONDS = 5      # how often open positions are checked against their stop and the daily limits

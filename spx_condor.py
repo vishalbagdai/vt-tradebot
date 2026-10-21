@@ -30,6 +30,8 @@ Orders are real only when SPX_LIVE is on AND DRY_RUN=false in .env. SPX_LIVE wit
 Tastytrade dry-run to validate the order and records a paper trade.
 
 State: spx_condor.db (trades, event log, breaker). Settings: config.py + the Strategy page (spx_settings.py).
+Every scan, trade, order, position check and event is also recorded in MySQL for analysis (tradebot_db.py);
+that recording runs in the background and never delays or blocks trading.
 
 Usage:  python spx_condor.py scan      evaluate the entry checklist now, place nothing
         python spx_condor.py status    open trade and history
@@ -50,6 +52,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import spx_settings
+import tradebot_db
 from notify_slack import send_slack
 
 ET = ZoneInfo("America/New_York")
@@ -62,6 +65,7 @@ MARKET_OPEN, MARKET_CLOSE = dtime(9, 30), dtime(16, 0)
 ENTRY_START, ENTRY_END = dtime(9, 45), dtime(15, 30)  # skip the opening swings and the last half hour
 FILL_POLL_ATTEMPTS, FILL_POLL_SECONDS = 5, 2
 CHAIN_CACHE_SECONDS = 60
+CONTEXT_REFRESH_SECONDS = 300   # SPX/VIX for position records, refreshed in the background
 LOOP_SECONDS = 5
 LEGS = ("cs", "cl", "ps", "pl")  # short call, long call, short put, long put
 OPEN_ACTIONS = {"cs": "Sell to Open", "cl": "Buy to Open", "ps": "Sell to Open", "pl": "Buy to Open"}
@@ -245,6 +249,8 @@ class MarketData:
         self._chain = None
         self._chain_at = 0.0
         self._lock = threading.Lock()
+        self._ctx = {}
+        self._ctx_at = 0.0
 
     def chain(self, max_age: float = CHAIN_CACHE_SECONDS):
         """(chain DataFrame, SPX spot)."""
@@ -254,11 +260,32 @@ class MarketData:
                 df, data, _ = Collector("SPX")._cboe_chain()
                 self._chain = (df, float(data["current_price"]))
                 self._chain_at = time.monotonic()
+                self._ctx["spot"] = self._chain[1]
             return self._chain
 
     def vix(self) -> float:
         from spx_options_data import Collector
-        return round(Collector("SPX")._vol_index_current("VIX")["value"] * 100, 2)
+        self._ctx["vix"] = round(Collector("SPX")._vol_index_current("VIX")["value"] * 100, 2)
+        return self._ctx["vix"]
+
+    def context(self) -> dict:
+        """Last known SPX spot and VIX for the trade database. Never waits: a stale value is refreshed on a
+        background thread at most every CONTEXT_REFRESH_SECONDS."""
+        if time.monotonic() - self._ctx_at > CONTEXT_REFRESH_SECONDS:
+            self._ctx_at = time.monotonic()
+            threading.Thread(target=self._refresh_context, name="spx-context", daemon=True).start()
+        return dict(self._ctx)
+
+    def _refresh_context(self):
+        try:
+            self.vix()
+            from spx_options_data import TIMEOUT, _new_session
+            r = _new_session().get("https://query2.finance.yahoo.com/v8/finance/chart/%5ESPX",
+                                   params={"range": "1d", "interval": "1m"}, timeout=TIMEOUT)
+            r.raise_for_status()
+            self._ctx["spot"] = float(r.json()["chart"]["result"][0]["meta"]["regularMarketPrice"])
+        except Exception:
+            pass  # only used for records; the next refresh tries again
 
     def closes(self, count: int) -> list[float]:
         from spx_options_data import TIMEOUT, _new_session
@@ -284,6 +311,7 @@ class SpxCondorEngine:
         self._stop = threading.Event()
         self._thread = None
         self._breaches: dict[int, int] = {}
+        self._scan_uid = None  # the scan in progress, linked to events logged during it
         self._last_scan_at = self._last_check_at = self._last_error_alert = 0.0
         self.last_scan = None
         self.last_check = None
@@ -316,11 +344,14 @@ class SpxCondorEngine:
             conn.commit()
 
     def log(self, level: str, message: str, slack: bool = False):
-        ts = self._now().isoformat(timespec="seconds")
+        now = self._now()
+        ts = now.isoformat(timespec="seconds")
         with closing(self._db()) as conn:
-            conn.execute("INSERT INTO events (ts, level, message) VALUES (?, ?, ?)", (ts, level, message))
+            event_id = conn.execute("INSERT INTO events (ts, level, message) VALUES (?, ?, ?)",
+                                    (ts, level, message)).lastrowid
             conn.execute("DELETE FROM events WHERE id <= (SELECT MAX(id) - 500 FROM events)")
             conn.commit()
+        tradebot_db.record_event(self.db_path, event_id, level, message, now, self._scan_uid)
         line = f"[spx] {level}: {message}"
         try:
             print(line, flush=True)
@@ -365,13 +396,16 @@ class SpxCondorEngine:
 
     def reset_breaker(self):
         self._set_state("breaker", None)
+        tradebot_db.record_breaker(self.db_path, "reset", self._now(), self.mode(self._settings()), source="strategy_page")
         self.log("info", "Daily loss breaker reset from the Strategy page - new entries allowed again.", slack=True)
 
     def _trip_breaker(self, day_pnl: float, s: dict):
         if self.breaker():
             return
-        self._set_state("breaker", {"tripped_at": self._now().isoformat(timespec="seconds"),
-                                    "day_pnl": round(day_pnl, 2), "limit": s["SPX_MAX_DAILY_LOSS"]})
+        state = {"tripped_at": self._now().isoformat(timespec="seconds"), "day_pnl": round(day_pnl, 2),
+                 "limit": s["SPX_MAX_DAILY_LOSS"]}
+        self._set_state("breaker", state)
+        tradebot_db.record_breaker(self.db_path, "trip", state["tripped_at"], self.mode(s), day_pnl, state["limit"])
         self.log("error", f"🛑 Daily loss breaker tripped: today's P&L ${day_pnl:,.2f} passed "
                           f"-${s['SPX_MAX_DAILY_LOSS']:,.2f}. No new entries until it is reset on the Strategy page "
                           f"(the open trade is still managed).", slack=True)
@@ -436,8 +470,9 @@ class SpxCondorEngine:
             s = self._settings()
             now = self._now()
             md = self.mode(s)
-            res = {"at": now.isoformat(timespec="seconds"), "execute": execute, "mode": md["label"],
-                   "checks": [], "candidate": None, "decision": "", "opened": None}
+            res = {"uid": tradebot_db.new_uid(), "at": now.isoformat(timespec="seconds"), "execute": execute,
+                   "mode": md["label"], "checks": [], "candidate": None, "decision": "", "opened": None, "market": {}}
+            self._scan_uid = res["uid"]
 
             def check(name, ok, detail):
                 res["checks"].append({"name": name, "ok": bool(ok), "detail": detail})
@@ -463,6 +498,7 @@ class SpxCondorEngine:
                 check("VIX below stress gate", vix <= s["SPX_VIX_ENTRY_GATE"],
                       f"VIX {vix:.2f} vs gate {s['SPX_VIX_ENTRY_GATE']:g}")
                 regime = pick_regime(vix, s)
+                res["market"].update(vix=vix, regime=regime[0] if regime else None)
                 if not check("VIX regime", regime is not None,
                              regime[0] if regime else f"VIX {vix:.2f} is between {s['SPX_VIX_LOW']:g} and "
                                                       f"{s['SPX_VIX_HIGH']:g} - neither condor's favorable regime"):
@@ -483,15 +519,17 @@ class SpxCondorEngine:
                               f"%B {b:.2f}, needs {s['SPX_BOLLINGER_PCTB_LOW']:.2f}-{s['SPX_BOLLINGER_PCTB_HIGH']:.2f}")
                 else:
                     b = None
+                res["market"]["pct_b"] = b
 
                 chain, spot = self.market.chain()
+                res["market"]["spot"] = spot
                 try:
                     cand = build_condor(chain, spot, s, regime[1], regime[2])
                 except NoTrade as exc:
                     check("Condor structure", False, str(exc))
                     res["decision"] = f"No trade: {exc}."
                     return res
-                cand.update(regime=regime[0], vix=vix, pct_b=b)
+                cand.update(regime=regime[0], vix=vix, pct_b=b, scan_uid=res["uid"])
                 res["candidate"] = cand
                 check("Condor structure", True,
                       f"{cand['expiry']} ({cand['dte']} DTE): put {cand['kp_l']:g}/{cand['kp_s']:g}, "
@@ -540,6 +578,7 @@ class SpxCondorEngine:
                 elif not execute:
                     res["decision"] = "All checks pass - a trade would be placed now (preview only)."
                 else:
+                    tradebot_db.record_scan(res, s, md, now)  # first, so the trade and its orders can link to it
                     res["opened"] = self._enter(cand, qty, s, md)
                     res["decision"] = ("Opened condor #%d." % res["opened"]) if res["opened"] else \
                         "All checks passed but the order did not complete - see the event log."
@@ -552,20 +591,23 @@ class SpxCondorEngine:
             finally:
                 self.last_scan = res
                 self._last_scan_at = time.monotonic()
+                tradebot_db.record_scan(res, s, md, now)
                 if execute:
                     self.log("info" if res.get("opened") or not res.get("error") else "error",
                              f"Scan: {res['decision']}")
+                self._scan_uid = None
 
     def _enter(self, cand: dict, qty: int, s: dict, md: dict):
         price = floor_tick(cand["worst_credit"])
         if price <= 0:
             self.log("warn", "Entry skipped: worst-case credit rounds to $0.")
             return None
-        order_id, credit = None, cand["worst_credit"]
+        order_id, credit, filled = None, cand["worst_credit"], None
         if md["real"] or md["validate"]:
             ticket = {"legs": [{"symbol": cand["symbols"][k], "action": OPEN_ACTIONS[k]} for k in LEGS],
                       "quantity": qty, "price": price, "price_effect": "Credit", "time_in_force": "Day"}
-            result = self.trader.place(ticket)
+            result = tradebot_db.place_order(self.trader, ticket, source="strategy", purpose="open", mode=md,
+                                             scan_uid=cand.get("scan_uid"), settings=s)
             if result.get("errors"):
                 self.log("error", f"Tastytrade rejected the entry order: {'; '.join(result['errors'])}", slack=True)
                 return None
@@ -591,6 +633,8 @@ class SpxCondorEngine:
             conn.commit()
             trade_id = cur.lastrowid
         stop = stop_amount(s, credit, max_risk, qty)
+        tradebot_db.record_trade_open(self.db_path, trade_id, cand, qty, credit, max_risk, stop, s, md, self._now(),
+                                      order_id, filled)
         self.log("info",
                  f"📈 Opened condor #{trade_id} [{md['label']}]: {qty}x {cand['expiry']} put {cand['kp_l']:g}/"
                  f"{cand['kp_s']:g} call {cand['kc_s']:g}/{cand['kc_l']:g}, credit ${credit * MULT * qty:,.2f}, "
@@ -601,16 +645,17 @@ class SpxCondorEngine:
     def _wait_for_fill(self, order_id):
         for _ in range(FILL_POLL_ATTEMPTS):
             self._sleep(FILL_POLL_SECONDS)
-            order = self.trader.get_order(order_id)
+            order = tradebot_db.track_order(self.trader.get_order(order_id))
             if order.get("status") == "Filled":
                 return order
             if order.get("status") in ("Rejected", "Cancelled", "Expired"):
                 return None
         try:
+            tradebot_db.record_order_status(order_id, event="cancel_requested")
             self.trader.cancel_order(order_id)
         except Exception as exc:
             self.log("warn", f"Cancel of order #{order_id} failed: {exc}")
-        order = self.trader.get_order(order_id)  # it may have filled while cancelling
+        order = tradebot_db.track_order(self.trader.get_order(order_id))  # it may have filled while cancelling
         return order if order.get("status") == "Filled" else None
 
     # ---------------- position management ----------------
@@ -643,6 +688,7 @@ class SpxCondorEngine:
             self._breaches[pos["id"]] = ev["breaches"]
             ev.update(at=now.isoformat(timespec="seconds"), source=source, position_id=pos["id"])
             self.last_check = ev
+            tradebot_db.record_mark(self.db_path, pos, ev, q, now, self.market)
 
             day_pnl = self.today_realized() + ev["pnl_mid"]
             if day_pnl < -abs(s["SPX_MAX_DAILY_LOSS"]):
@@ -669,7 +715,7 @@ class SpxCondorEngine:
     def _exit(self, pos: dict, q: dict, reason: str, source: str) -> bool:
         qty = pos["quantity"]
         debit = worst_case_debit(q)
-        order_id = None
+        order_id = filled = None
         if pos["is_live"]:
             if not self.trader.configured or self.trader.dry_run:
                 self.log("error", f"Condor #{pos['id']} is a LIVE position but orders are now disabled "
@@ -679,7 +725,8 @@ class SpxCondorEngine:
                       "quantity": qty, "price": max(ceil_tick(debit), TICK), "price_effect": "Debit",
                       "time_in_force": "Day"}
             try:
-                result = self.trader.place(ticket)
+                result = tradebot_db.place_order(self.trader, ticket, source="strategy", purpose="close", mode="live",
+                                                 trade_uid=tradebot_db.trade_uid(self.db_path, pos["id"]))
             except Exception as exc:
                 self.log("error", f"Closing order for condor #{pos['id']} ({EXIT_LABELS[reason]}) failed: {exc} "
                                   f"- will retry.", slack=True)
@@ -692,7 +739,7 @@ class SpxCondorEngine:
                 return False
             debit = _net_fill(filled, credit=False) or ticket["price"]
         realized = round((pos["entry_credit"] - debit) * MULT * qty, 2)
-        self._record_close(pos, debit, reason, realized, order_id)
+        self._record_close(pos, debit, reason, realized, order_id, quotes=q, source=source, filled=filled)
         icon = "🛑" if reason == "stop_loss" else ("✅" if realized >= 0 else "🔻")
         self.log("info", f"{icon} Closed condor #{pos['id']} ({EXIT_LABELS[reason]}) at ${debit * MULT * qty:,.2f} "
                          f"({source}). Realized P&L ${realized:+,.2f}.", slack=True)
@@ -703,12 +750,12 @@ class SpxCondorEngine:
         owed = (max(spot - pos["kc_s"], 0) - max(spot - pos["kc_l"], 0)
                 + max(pos["kp_s"] - spot, 0) - max(pos["kp_l"] - spot, 0))
         realized = round((pos["entry_credit"] - owed) * MULT * pos["quantity"], 2)
-        self._record_close(pos, owed, "expired", realized, None)
+        self._record_close(pos, owed, "expired", realized, None, spot=spot)
         note = " Check the real settlement in Tastytrade." if pos["is_live"] else ""
         self.log("info", f"Condor #{pos['id']} expired. Settlement estimated from SPX {spot:,.2f}: "
                          f"P&L ${realized:+,.2f}.{note}", slack=True)
 
-    def _record_close(self, pos, debit, reason, realized, order_id):
+    def _record_close(self, pos, debit, reason, realized, order_id, quotes=None, source=None, filled=None, spot=None):
         with closing(self._db()) as conn:
             conn.execute("UPDATE trades SET status=?, closed_at=?, exit_debit=?, exit_reason=?, realized_pnl=?, "
                          "close_order_id=? WHERE id=?",
@@ -716,6 +763,8 @@ class SpxCondorEngine:
                           round(debit, 4), EXIT_LABELS[reason], realized, str(order_id) if order_id else None,
                           pos["id"]))
             conn.commit()
+        tradebot_db.record_trade_close(self.db_path, pos, debit, reason, realized, self._now(), order_id, quotes, source,
+                                       filled, spot)
         self._breaches.pop(pos["id"], None)
         if self.last_check and self.last_check.get("position_id") == pos["id"]:
             self.last_check = None
@@ -788,6 +837,7 @@ class SpxCondorEngine:
                         "total_pnl": round(sum(t["realized_pnl"] or 0 for t in closed), 2),
                         "stops": sum(1 for t in closed if t["status"] == "stopped")},
             "events": self.events(40),
+            "database": tradebot_db.status(),
         }
 
 
@@ -811,13 +861,21 @@ def main(argv: list[str]) -> int:
         return 2
     from tasty_trading import TastyTrader
     from trade_control import TradeControl
-    engine = SpxCondorEngine(TastyTrader(), TradeControl(notify=lambda m: None, read_only=True),
+    trader = TastyTrader()
+    engine = SpxCondorEngine(trader, TradeControl(notify=lambda m: None, read_only=True),
                              notify=lambda m: None)
     if argv[0] == "scan":
+        tradebot_db.init(notify=lambda m: None, wait=5)  # the preview scan is recorded too
+        tradebot_db.set_mode_provider(lambda: engine.mode(spx_settings.load()))
+        tradebot_db.start_run(trader, spx_settings.load(), app="spx_condor scan")
         res = engine.scan(execute=False)
         for c in res["checks"]:
             print(f"  [{'PASS' if c['ok'] else 'FAIL'}] {c['name']}: {c['detail']}")
         print(res["decision"])
+        tradebot_db.end_run()
+        tradebot_db.flush(10)
+        print(tradebot_db.status_line())
+        tradebot_db.shutdown()
     else:
         snap = engine.snapshot()
         print(json.dumps({k: snap[k] for k in ("mode", "position", "summary", "breaker")}, indent=2, default=str))

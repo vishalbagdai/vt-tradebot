@@ -13,6 +13,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
+from api_usage import tracked_request
 
 # Dashboard timeframe -> Twelve Data interval. Twelve Data has no 12h interval.
 TD_INTERVALS = {"4h": "4h", "D": "1day", "W": "1week", "M": "1month"}
@@ -68,7 +69,8 @@ def fetch_ema(
         return hit[1]
     http = session or requests
     try:
-        resp = http.get(base_url, params=params, headers={"Authorization": f"apikey {token}"}, timeout=timeout)
+        resp = tracked_request("Twelve Data", "GET /ema", http.get, base_url, params=params,
+                       headers={"Authorization": f"apikey {token}"}, timeout=timeout)
         payload = resp.json()
     except requests.RequestException as exc:
         raise TwelveDataError(f"network error contacting Twelve Data: {exc}") from exc

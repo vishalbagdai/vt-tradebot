@@ -8,6 +8,8 @@ in config.py still takes effect for every setting that wasn't overridden on the 
     save(values)    validate and store changes (raises ValueError listing every problem)
     reset()         drop all overrides, back to config.py
     describe()      spec + defaults + current values, for the web page
+
+Every save and reset is also recorded in the MySQL trade database (settings_changes, tradebot_db.py).
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+
+import tradebot_db
 
 HERE = Path(__file__).resolve().parent
 SETTINGS_FILE = HERE / "spx_strategy_settings.json"
@@ -107,9 +111,10 @@ def _read_overrides(path: Path) -> dict:
     return {k: v for k, v in data.items() if k in SPEC_BY_KEY} if isinstance(data, dict) else {}
 
 
-def coerce(key: str, value):
-    """Convert one raw value (from JSON or a form) to the setting's type; ValueError when invalid."""
-    spec = SPEC_BY_KEY[key]
+def coerce(key: str, value, spec_by_key: dict | None = None):
+    """Convert one raw value (from JSON or a form) to the setting's type; ValueError when invalid.
+    `spec_by_key` lets other strategies' settings (momentum_settings.py) reuse the same rules."""
+    spec = (spec_by_key or SPEC_BY_KEY)[key]
     kind = spec["type"]
     if kind == "bool":
         if isinstance(value, bool):
@@ -166,12 +171,13 @@ def load(path: Path = SETTINGS_FILE) -> dict:
     return values
 
 
-def save(changes: dict, path: Path = SETTINGS_FILE) -> dict:
+def save(changes: dict, path: Path = SETTINGS_FILE, source: str = "strategy_page") -> dict:
     """Validate `changes` (key -> value) against the current settings and persist them."""
     unknown = [k for k in changes if k not in SPEC_BY_KEY]
     if unknown:
         raise ValueError(f"Unknown setting(s): {', '.join(unknown)}")
     values = load(path)
+    before = dict(values)
     problems = []
     for key, raw in changes.items():
         try:
@@ -186,13 +192,17 @@ def save(changes: dict, path: Path = SETTINGS_FILE) -> dict:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(overrides, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+    tradebot_db.record_settings_change(before, values, "change", source)
     return values
 
 
-def reset(path: Path = SETTINGS_FILE) -> dict:
+def reset(path: Path = SETTINGS_FILE, source: str = "strategy_page") -> dict:
+    before = load(path)
     if path.is_file():
         path.unlink()
-    return load(path)
+    values = load(path)
+    tradebot_db.record_settings_change(before, values, "reset", source)
+    return values
 
 
 def describe(path: Path = SETTINGS_FILE) -> dict:

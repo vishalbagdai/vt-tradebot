@@ -23,6 +23,9 @@ changed, and the resulting state. From a terminal:
     python trade_control.py status              show the saved state
 
 SAFE_THRESHOLD (0-1, default 0.8) comes from the environment, else from .env; it is re-read on every check.
+
+Every command (and the automatic end of a cooldown) is recorded in the MySQL trade database with its source
+and the resulting state (control_changes, tradebot_db.py).
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+import tradebot_db
 from notify_slack import send_slack
 from tasty_trading import ENV_FILE, parse_env_file
 
@@ -154,6 +158,7 @@ class TradeControl:
             self.cooldown_until = None
             self._save()
             enabled = self.trading_enabled
+        tradebot_db.record_control_change("cooldown_ended", "auto", True, control=self)
         self._announce("▶️ Cooldown over - trading is allowed again." if enabled
                      else "Cooldown over, but trading is still STOPPED (send `resumetrade`).")
 
@@ -275,9 +280,11 @@ def run_commands(control: TradeControl, names: list[str], source: str) -> str:
                 control.apply_command(name)
                 applied.append(name)
                 print(f"[trade-control] applied {name} ({source})", flush=True)
+                tradebot_db.record_control_change(name, source, True, control=control)
             except ValueError as exc:
                 rejected.append(f"❌ Command not applied: `{name}` - {exc}")
                 print(f"[trade-control] rejected {name} ({source}): {exc}", flush=True)
+                tradebot_db.record_control_change(name, source, False, str(exc), control=control)
         changes = list(changes)
     lines = []
     if applied:
@@ -327,13 +334,24 @@ class CommandWatcher(threading.Thread):
             return
         # Rename before applying so a command can never run twice.
         os.replace(self.path, self.path.with_name("commands.done.json"))
-        self._notify(run_commands(self.control, names, source=self.path.name))
+        source = f"{self.path.name} via CLI" if _queued_by_cli(raw) else self.path.name
+        self._notify(run_commands(self.control, names, source=source))
 
     def _mtime(self) -> float:
         try:
             return self.path.stat().st_mtime
         except OSError:
             return 0.0
+
+
+def _queued_by_cli(raw: str) -> bool:
+    """True when commands.json was written by `python trade_control.py <command>` (queue_command)."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    items = data if isinstance(data, list) else [data]
+    return any(isinstance(i, dict) and i.get("source") == "cli" for i in items)
 
 
 def queue_command(name: str, path: Path = COMMANDS_FILE) -> list[str]:
@@ -348,7 +366,7 @@ def queue_command(name: str, path: Path = COMMANDS_FILE) -> list[str]:
             pending = []
     pending.append(name)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps([{"command": n} for n in pending], indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps([{"command": n, "source": "cli"} for n in pending], indent=2), encoding="utf-8")
     os.replace(tmp, path)
     return pending
 

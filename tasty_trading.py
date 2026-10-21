@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 import requests
+from api_usage import tracked_request
 
 USER_AGENT = "options-dashboard/1.0"
 TIMEOUT = 30
@@ -37,13 +38,16 @@ TIME_IN_FORCE = ("Day", "GTC")
 MAX_LEGS = 4
 # CBOE-style (no padding) or OCC-style (root padded to 6) option symbol.
 OPTION_RE = re.compile(r"^([A-Z]{1,6})\s*(\d{6})([CP])(\d{8})$")
+EQUITY_RE = re.compile(r"^[A-Z]{1,5}$")
+MAX_SHARES = 10000  # sanity cap on one equity order (strategies set their own, lower caps)
 
 
 ENV_FILE = Path(__file__).with_name(".env")
 # Non-secret settings kept in .env: (variable, default, comment written above it when generated).
 # Credentials and API keys are Windows environment variables read by config.py, so they are not listed
-# here and are never written to .env. SLACK_BOT_NAME is optional and read from the environment or .env
-# (notify_slack.py) but not generated.
+# here and are never written to .env - except the MySQL login (tradebot_db.py), which lives in .env and is
+# generated blank. SLACK_BOT_NAME is optional and read from the environment or .env (notify_slack.py) but
+# not generated.
 ENV_TEMPLATE = [
     ("TASTY_ENV", "live", "live = production, cert = Tastytrade sandbox."),
     ("DRY_RUN", "true", "true = 'Place order' only validates via /orders/dry-run; false = send real orders."),
@@ -51,6 +55,11 @@ ENV_TEMPLATE = [
     ("SLACK_ICON_URL", "", "Avatar image URL for Slack messages; wins over SLACK_ICON_EMOJI."),
     ("SLACK_ICON_EMOJI", "", "Avatar emoji for Slack messages, e.g. :ghost: (used when SLACK_ICON_URL is blank)."),
     ("SAFE_THRESHOLD", "0.8", "Minimum strategy confidence (0-1) a trade needs while safe mode (tradesafeonly) is on."),
+    ("MYSQL_HOST", "localhost", "MySQL trade database (tradebot_db.py): server host. Blank MYSQL_USER = recording off."),
+    ("MYSQL_PORT", "3306", "MySQL server port."),
+    ("MYSQL_USER", "", "MySQL account for the trade database."),
+    ("MYSQL_PASSWORD", "", "Its password (this file is git-ignored - never commit it)."),
+    ("MYSQL_DATABASE", "tradebot", "Database name; created automatically if missing."),
 ]
 # Settings that live in config.py (Windows environment variables) rather than .env.
 CONFIG_KEYS = ("TASTY_CLIENT_ID", "TASTY_CLIENT_SECRET", "TASTY_REFRESH_TOKEN",
@@ -130,7 +139,7 @@ class TastyTrader:
 
     # ---------------- auth / account ----------------
     def _oauth_refresh(self):
-        r = requests.post(f"{self.base}/oauth/token", json={
+        r = tracked_request("Tastytrade", "POST /oauth/token", requests.post, f"{self.base}/oauth/token", json={
             "grant_type": "refresh_token",
             "refresh_token": self.cfg("TASTY_REFRESH_TOKEN"),
             "client_id": self.cfg("TASTY_CLIENT_ID"),
@@ -145,7 +154,7 @@ class TastyTrader:
         self._token_expiry = time.time() + max(int(data.get("expires_in", 900)) - 60, 1)
 
     def _session_login(self):
-        r = requests.post(f"{self.base}/sessions", json={
+        r = tracked_request("Tastytrade", "POST /sessions", requests.post, f"{self.base}/sessions", json={
             "login": self.cfg("TASTY_USERNAME"), "password": self.cfg("TASTY_PASSWORD"), "remember-me": True,
         }, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=TIMEOUT)
         if r.status_code >= 400:
@@ -180,7 +189,10 @@ class TastyTrader:
 
     def _request(self, method, path, **kw):
         headers = {"Authorization": self.token, "Accept": "application/json", "User-Agent": USER_AGENT}
-        r = requests.request(method, f"{self.base}{path}", headers=headers, timeout=TIMEOUT, **kw)
+        request_name = re.sub(r"(?<=/accounts/)[^/]+", "{account}", path)
+        request_name = re.sub(r"(?<=/orders/)[^/]+", "{order_id}", request_name)
+        r = tracked_request("Tastytrade", f"{method.upper()} {request_name}", requests.request,
+                    method, f"{self.base}{path}", headers=headers, timeout=TIMEOUT, **kw)
         if r.status_code >= 400:
             raise TastyError(r)
         return r.json() if r.text else {}
@@ -232,6 +244,12 @@ class TastyTrader:
             for item in data.get("data", {}).get("items", []):
                 out[item.get("symbol")] = {k: _f(item.get(k)) for k in ("bid", "ask", "mark", "mid", "last")}
         return out
+
+    def equity_quotes(self, symbols: list[str]) -> dict:
+        """{'SPY': {bid, ask, mark, mid, last}} for stocks / ETFs."""
+        data = self._call("GET", "/market-data/by-type", params={"equity[]": list(symbols)})
+        return {item.get("symbol"): {k: _f(item.get(k)) for k in ("bid", "ask", "mark", "mid", "last")}
+                for item in data.get("data", {}).get("items", [])}
 
     def live_orders(self) -> list[dict]:
         items = self._call("GET", f"/accounts/{self.account}/orders/live")["data"]["items"]
@@ -312,10 +330,40 @@ class TastyTrader:
         self.ensure_login()
         if self.dry_run:
             data = self._call("POST", f"/accounts/{self.account}/orders/dry-run", json=payload)["data"]
-            return {"dry_run": True, "account": self.account, **_dry_run_summary(data)}
+            return {"dry_run": True, "account": self.account, **_dry_run_summary(data), "payload": payload, "raw": data}
         data = self._call("POST", f"/accounts/{self.account}/orders", json=payload)["data"]
         order = _order_summary(data.get("order", {}))
-        return {"dry_run": False, "account": self.account, "order": order, **_dry_run_summary(data)}
+        return {"dry_run": False, "account": self.account, "order": order, **_dry_run_summary(data),
+                "payload": payload, "raw": data}  # payload/raw: the exact request and response, for tradebot_db
+
+    # ---------------- equity orders (momentum_scaling.py) ----------------
+    @staticmethod
+    def build_equity_order(symbol: str, quantity, action: str) -> dict:
+        """Day market order for one stock / ETF, e.g. ('SPY', 10, 'Buy to Open')."""
+        symbol = (symbol or "").strip().upper()
+        if not EQUITY_RE.match(symbol):
+            raise ValueError(f"invalid stock symbol: {symbol!r}")
+        try:
+            quantity = int(quantity)
+        except (TypeError, ValueError):
+            raise ValueError("share quantity must be a whole number")
+        if not 1 <= quantity <= MAX_SHARES:
+            raise ValueError(f"share quantity must be between 1 and {MAX_SHARES}")
+        if action not in ACTIONS:
+            raise ValueError(f"invalid action {action!r}")
+        return {"time-in-force": "Day", "order-type": "Market",
+                "legs": [{"instrument-type": "Equity", "symbol": symbol, "quantity": quantity, "action": action}]}
+
+    def place_equity(self, symbol: str, quantity, action: str) -> dict:
+        """Market order for shares. Honors DRY_RUN exactly like place(): dry run = validated, not sent."""
+        payload = self.build_equity_order(symbol, quantity, action)
+        self.ensure_login()
+        path = f"/accounts/{self.account}/orders" + ("/dry-run" if self.dry_run else "")
+        data = self._call("POST", path, json=payload)["data"]
+        out = {"dry_run": self.dry_run, "account": self.account, **_dry_run_summary(data), "payload": payload}
+        if not self.dry_run:
+            out["order"] = _order_summary(data.get("order", {}))
+        return out
 
 
 class TastyError(RuntimeError):

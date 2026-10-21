@@ -22,6 +22,12 @@ Credentials and API keys are Windows environment variables read through config.p
 
 The SPX iron-condor strategy (spx_condor.py) runs in the background while the dashboard is up; manage it and
 its settings on the Strategy page at /strategy (see spx_settings.py).
+The momentum scaling strategy on SPY / QQQ / TQQQ shares (momentum_scaling.py) runs alongside it; manage it on the
+Momentum page at /momentum (see momentum_settings.py).
+
+Everything is also recorded in the MySQL trade database (tradebot_db.py): this run, strategy scans and trades,
+every order sent from the ticket (including dry runs, previews, blocks and rejections), settings and control
+changes. Set MYSQL_USER / MYSQL_PASSWORD in .env to turn it on. Recording never delays or blocks an order.
 """
 
 import argparse
@@ -43,7 +49,10 @@ except RuntimeError as exc:  # a required Windows environment variable is missin
 from finnhub_rsi import TIMEFRAMES, FinnhubError, fetch_rsi, fetch_rsi_yahoo
 from notify_slack import flush as flush_slack
 from notify_slack import identity, send_slack, webhook_url
+import momentum_settings
 import spx_settings
+import tradebot_db
+from momentum_scaling import MomentumEngine
 from spx_condor import SpxCondorEngine
 from slack_commands import SlackCommandListener
 from spx_options_data import INDICES, VOL_INDEX_FOR, VOL_INDICES, collect_report, resolve_symbol
@@ -56,6 +65,8 @@ EMA_PERIODS = (20, 50, 100, 200)
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "dashboard.html"
 STRATEGY_PAGE = HERE / "strategy.html"
+MOMENTUM_PAGE = HERE / "momentum.html"
+USAGE_PAGE = HERE / "usage.html"
 TRADE_TOKEN = secrets.token_urlsafe(24)  # per server run; embedded in the page, required on trading calls
 MAX_BODY = 16 * 1024
 trader = TastyTrader()
@@ -73,6 +84,12 @@ def _auth_alert(exc):
 
 trader.on_auth_error = _auth_alert
 engine = SpxCondorEngine(trader, control)
+momentum = MomentumEngine(trader, control)
+
+
+def _order_mode():
+    """'live' when the ticket sends real orders (DRY_RUN=false), else 'paper' - for the trade database."""
+    return "paper" if trader.dry_run else "live"
 
 
 def describe_ticket(ticket):
@@ -113,11 +130,17 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         params = parse_qs(url.query)
 
-        if url.path in ("/", "/index.html", "/strategy"):
+        if url.path in ("/", "/index.html", "/strategy", "/momentum", "/usage"):
             # Read on every request so edits to the page show up on refresh.
-            path = STRATEGY_PAGE if url.path == "/strategy" else PAGE
+            path = {"/strategy": STRATEGY_PAGE, "/momentum": MOMENTUM_PAGE, "/usage": USAGE_PAGE}.get(url.path, PAGE)
             page = path.read_text(encoding="utf-8").replace("__TRADE_TOKEN__", TRADE_TOKEN)
             self._send(200, page, "text/html; charset=utf-8")
+        elif url.path == "/api/usage-counts":
+            try:
+                tradebot_db.flush(2)
+                self._json(200, {"requests": tradebot_db.api_request_counts()})
+            except Exception as exc:
+                self._json(503, {"error": f"{type(exc).__name__}: {exc}", "requests": []})
         elif url.path.startswith("/api/spx/"):
             if not self._trusted(require_token=True):
                 return
@@ -125,6 +148,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._spx_guard(engine.snapshot)
             elif url.path == "/api/spx/settings":
                 self._spx_guard(spx_settings.describe)
+            else:
+                self._json(404, {"error": "not found"})
+        elif url.path.startswith("/api/momentum/"):
+            if not self._trusted(require_token=True):
+                return
+            if url.path == "/api/momentum/state":
+                self._spx_guard(momentum.snapshot)
+            elif url.path == "/api/momentum/settings":
+                self._spx_guard(momentum_settings.describe)
             else:
                 self._json(404, {"error": "not found"})
         elif url.path.startswith("/api/tasty/"):
@@ -249,12 +281,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
         allowed, reason = control.check(confidence)
         if not allowed:
+            tradebot_db.record_order(ticket, source="manual", purpose="manual", mode=_order_mode(), blocked=reason)
             send_slack(f"🚫 Trade blocked ({reason}): {summary}")
             self._json(423, {"error": f"Trade blocked: {reason}.", "blocked": True})
             return
 
         def place():
-            result = trader.place(ticket)
+            result = tradebot_db.place_order(trader, ticket, source="manual", purpose="manual", mode=_order_mode())
             if result.get("dry_run"):
                 errors = result.get("errors") or []
                 verdict = "rejected" if errors else "validated - not sent"
@@ -311,19 +344,57 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "not found"})
 
+    # ---------------- momentum strategy ----------------
+    def _momentum_post(self, path, body):
+        if path == "/api/momentum/settings":
+            def save():
+                before = momentum_settings.load()
+                values = momentum_settings.save(body.get("values") or {})
+                changed = [s["label"] for s in momentum_settings.SPEC if before[s["key"]] != values[s["key"]]]
+                if changed:
+                    momentum.log("info", f"Settings changed on the Momentum page: {', '.join(changed)}.", slack=True)
+                return momentum_settings.describe()
+            self._spx_guard(save)
+        elif path == "/api/momentum/settings/reset":
+            def reset():
+                momentum_settings.reset()
+                momentum.log("info", "Settings reset to the config.py defaults.", slack=True)
+                return momentum_settings.describe()
+            self._spx_guard(reset)
+        elif path == "/api/momentum/scan":
+            execute = body.get("execute") is True
+            if execute and body.get("confirm") is not True:
+                self._json(400, {"error": "trade not confirmed"})
+                return
+            self._spx_guard(lambda: momentum.scan(execute=execute))
+        elif path == "/api/momentum/close-all":
+            if body.get("confirm") is not True:
+                self._json(400, {"error": "close not confirmed"})
+                return
+            self._spx_guard(momentum.close_all)
+        elif path == "/api/momentum/backtest":
+            try:
+                days = int(body.get("days") or 5)
+            except (TypeError, ValueError):
+                self._json(400, {"error": "days must be a whole number"})
+                return
+            self._spx_guard(lambda: momentum.run_backtest(str(body.get("symbol") or "SPY"), days))
+        else:
+            self._json(404, {"error": "not found"})
+
     def _tasty_get(self, path):
         if path == "/api/tasty/status":
             self._json(200, trader.status())
         elif path == "/api/tasty/orders":
-            self._tasty_guard(lambda: {"orders": trader.live_orders()})
+            self._tasty_guard(lambda: {"orders": tradebot_db.track_orders(trader.live_orders())})
         elif path.startswith("/api/tasty/order/"):
-            self._tasty_guard(lambda: trader.get_order(path.rsplit("/", 1)[1]))
+            self._tasty_guard(lambda: tradebot_db.track_order(trader.get_order(path.rsplit("/", 1)[1])))
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
         url = urlparse(self.path)
-        if not url.path.startswith(("/api/tasty/", "/api/spx/")):
+        if not url.path.startswith(("/api/tasty/", "/api/spx/", "/api/momentum/")):
             self._json(404, {"error": "not found"})
             return
         if not self._trusted(require_token=True):
@@ -343,15 +414,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if url.path.startswith("/api/spx/"):
             self._spx_post(url.path, body)
+        elif url.path.startswith("/api/momentum/"):
+            self._momentum_post(url.path, body)
         elif url.path == "/api/tasty/preview":
-            self._tasty_guard(lambda: trader.preview(body))
+            self._tasty_guard(lambda: tradebot_db.place_order(trader, body, call=trader.preview, source="manual",
+                                                              purpose="preview", mode="paper"))
         elif url.path == "/api/tasty/place":
             if body.get("confirm") is not True:
                 self._json(400, {"error": "order not confirmed"})
                 return
             self._place_order(body)
         elif url.path == "/api/tasty/cancel":
-            self._tasty_guard(lambda: trader.cancel_order(body.get("id")))
+            self._tasty_guard(lambda: tradebot_db.track_order(trader.cancel_order(body.get("id")), cancel=True))
         else:
             self._json(404, {"error": "not found"})
 
@@ -397,7 +471,18 @@ def main():
           + (f"{spx['SPX_STOP_LOSS_PCT'] * 100:g}% of {spx['SPX_STOP_LOSS_BASIS'].replace('_', ' ')}"
              if spx["SPX_STOP_LOSS_ENABLED"] else "off")
           + f" - manage it at {url}/strategy", flush=True)
+    mom = momentum_settings.load()
+    print(f"Momentum scaling strategy: {'automatic' if mom['MOM_ENGINE_ENABLED'] else 'manual (automatic trading off)'}, "
+          f"{momentum.mode(mom)['label']}, {'/'.join(momentum_settings.symbols(mom))}, daily limits "
+          f"-${mom['MOM_DAILY_MAX_LOSS']:,.0f} / +${mom['MOM_DAILY_MAX_PROFIT']:,.0f} - manage it at {url}/momentum",
+          flush=True)
+    tradebot_db.init(wait=5)
+    tradebot_db.set_mode_provider(lambda: engine.mode(spx_settings.load()))
+    tradebot_db.start_run(trader, spx)
+    tradebot_db.flush(2)  # so the line below counts only writes that are really waiting
+    print(tradebot_db.status_line(), flush=True)
     engine.start()
+    momentum.start()
     watcher = CommandWatcher(control)
     watcher.start()
     slack_listener = SlackCommandListener(control)
@@ -411,8 +496,11 @@ def main():
     finally:
         watcher.stop()
         engine.stop()
+        momentum.stop()
         slack_listener.stop()
         server.server_close()
+        tradebot_db.end_run()
+        tradebot_db.shutdown(5)  # unsaved writes stay in mysql_pending.jsonl for the next start
         flush_slack(5)  # deliver anything still queued before the process exits
 
 
