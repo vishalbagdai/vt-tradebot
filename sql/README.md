@@ -17,7 +17,7 @@ wait in `mysql_pending.jsonl` and are replayed in order. Writes MySQL rejects go
 
 ## Migrations
 
-`sql/NNN_name.sql` run in order when the dashboard starts (or `python tradebot_db.py status`) and are
+`sql/NNN_name.sql` run in order when the dashboard starts (or `python -m app.models.tradebot_db status`) and are
 tracked in `schema_migrations`. **Never edit or drop anything in an applied file.** To change the schema, add
 `003_...sql` with new tables, new columns (`ALTER TABLE ... ADD COLUMN`) or `CREATE OR REPLACE VIEW`.
 

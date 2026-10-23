@@ -1,8 +1,9 @@
-# Python packages for the options dashboard, the SPX condor strategy and the MySQL trade database.
+# Python packages for the trading portal (Flask web app), the strategies and the MySQL trade database.
 # Install with: pip install -r requirements.txt
+flask>=3.0       # web portal: routes, Jinja templates, static files
 requests
 pandas
 numpy
 tzdata          # time zones for zoneinfo on Windows
 slack_sdk       # Slack commands (optional)
-PyMySQL>=1.1    # MySQL trade database (tradebot_db.py)
+PyMySQL>=1.1    # MySQL trade database (app/models/tradebot_db.py)

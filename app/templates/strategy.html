@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}SPX Iron Condor{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/strategy.css') }}">
+{% endblock %}
+{% block content %}
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>SPX Iron Condor</h1>
+      <div class="stamp" id="stamp">Loading…</div>
+      <div class="stamp" id="db-status" title="MySQL trade database (tradebot_db.py)"></div>
+    </div>
+    <div class="head-tools">
+      <button class="icon-btn" id="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
+    </div>
+  </header>
+
+  <div id="banners"></div>
+
+  <section class="tiles" aria-label="Status">
+    <div class="tile">
+      <div class="label">Automatic trading</div>
+      <div class="value" style="font-size:16px;margin-top:6px">
+        <label class="switch"><input type="checkbox" id="engine-toggle"><span class="track"></span><span id="engine-label">Off</span></label>
+      </div>
+      <div class="sub" id="engine-sub">Scans and manages trades in the background.</div>
+    </div>
+    <div class="tile"><div class="label">Order mode</div><div class="value" id="t-mode" style="font-size:16px">–</div><div class="sub" id="t-mode-sub"></div></div>
+    <div class="tile"><div class="label">Market</div><div class="value" id="t-market">–</div><div class="sub" id="t-market-sub"></div></div>
+    <div class="tile"><div class="label">Today's realized P&amp;L</div><div class="value num" id="t-today">–</div><div class="sub" id="t-today-sub"></div></div>
+    <div class="tile"><div class="label">Track record</div><div class="value num" id="t-record">–</div><div class="sub" id="t-record-sub"></div></div>
+  </section>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="pos-h">
+      <div class="card-head">
+        <div><h2 id="pos-h">Open trade</h2><div class="desc">Checked for profit target, stop loss and expiry while the market is open.</div></div>
+        <div class="actions">
+          <button class="btn" id="check-btn" type="button">Check now</button>
+          <button class="btn danger" id="close-btn" type="button">Close now</button>
+        </div>
+      </div>
+      <div id="position"></div>
+    </section>
+
+    <section class="card" aria-labelledby="scan-h">
+      <div class="card-head">
+        <div><h2 id="scan-h">Entry checklist</h2><div class="desc">Every check must pass before a condor is opened.</div></div>
+        <div class="actions">
+          <button class="btn" id="preview-btn" type="button">Preview scan</button>
+          <button class="btn primary" id="trade-btn" type="button">Scan &amp; trade now</button>
+        </div>
+      </div>
+      <div id="scan"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="set-h">
+      <div class="card-head">
+        <div><h2 id="set-h">Settings</h2><div class="desc" id="set-desc">Defaults come from config.py; changes here are saved on top of them.</div></div>
+      </div>
+      <form id="settings-form" autocomplete="off" novalidate>
+        <div class="groups" id="groups"></div>
+        <div class="settings-foot">
+          <button class="btn primary" type="submit" id="save-btn">Save settings</button>
+          <button class="btn" type="button" id="revert-btn">Discard edits</button>
+          <button class="btn" type="button" id="reset-btn">Reset to config.py defaults</button>
+          <span class="msg" id="settings-msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card full" aria-labelledby="hist-h">
+      <h2 id="hist-h">Trade history</h2>
+      <div class="desc">Closed and expired condors, newest first.</div>
+      <div class="table-wrap" id="history"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="log-h">
+      <h2 id="log-h">Event log</h2>
+      <div class="desc">Entries, exits, stop-loss warnings, setting changes and errors. Important ones also go to Slack.</div>
+      <div class="log" id="events"></div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/strategy.js') }}"></script>
+{% endblock %}

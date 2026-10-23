@@ -52,6 +52,12 @@ SLACK_COMMAND_CHANNEL = get_env(
 )
 
 
+# ---------------- Web portal (main.py) ----------------
+# Where the dashboard listens; `python main.py --host ... --port ...` overrides these for one run.
+WEB_HOST = "127.0.0.1"
+WEB_PORT = 8765
+
+
 # ---------------- SPX iron-condor strategy (spx_condor.py) ----------------
 # Defaults for the automated SPX iron condor (ported from the TAPN "Mr SPX" strategy). Every value below
 # can also be changed on the Strategy page (http://127.0.0.1:8765/strategy); changes made there are saved

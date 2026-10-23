@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}Options Dashboard{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+{% endblock %}
+{% block content %}
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1 id="title">Options Dashboard</h1>
+      <div class="stamp" id="stamp">Free data: Yahoo Finance · CBOE · FINRA</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button class="icon-btn" id="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
+    </div>
+  </header>
+
+  <form class="controls" id="controls" autocomplete="off">
+    <div class="field">
+      <label for="symbol">Symbol</label>
+      <input id="symbol" name="symbol" list="symbol-list" value="SPX" required maxlength="10" spellcheck="false">
+      <datalist id="symbol-list">
+        <option value="SPX">S&amp;P 500 index</option>
+        <option value="XSP">Mini-SPX index</option>
+        <option value="NDX">Nasdaq-100 index</option>
+        <option value="RUT">Russell 2000 index</option>
+        <option value="DJX">Dow Jones index (1/100)</option>
+        <option value="SPY">SPDR S&amp;P 500 ETF</option>
+        <option value="QQQ">Invesco QQQ</option>
+        <option value="IWM">iShares Russell 2000</option>
+        <option value="AAPL">Apple</option>
+        <option value="AMZN">Amazon</option>
+        <option value="GOOGL">Alphabet</option>
+        <option value="GLD">SPDR Gold</option>
+      </datalist>
+    </div>
+    <div class="field">
+      <label for="dte">Target DTE</label>
+      <input id="dte" name="dte" type="number" min="1" max="1000" value="30">
+    </div>
+    <div class="field">
+      <label for="strikes">Strikes ±</label>
+      <input id="strikes" name="strikes" type="number" min="1" max="30" value="8">
+    </div>
+    <details class="adv" id="adv">
+      <summary>Advanced</summary>
+      <div class="adv-fields">
+        <div class="field">
+          <label for="vol">IV-history index</label>
+          <select id="vol" name="vol"><option value="">Auto</option></select>
+        </div>
+        <div class="field">
+          <label for="dark">Dark-pool symbol</label>
+          <input id="dark" name="dark" placeholder="Auto" maxlength="10" spellcheck="false">
+        </div>
+      </div>
+    </details>
+    <div class="field">
+      <label for="auto">Auto-refresh</label>
+      <select id="auto" name="auto">
+        <option value="0">Off</option>
+        <option value="1">Every 1 min</option>
+        <option value="5">Every 5 min</option>
+        <option value="15">Every 15 min</option>
+      </select>
+    </div>
+    <div class="spacer"></div>
+    <button class="run" id="run" type="submit"><span class="spinner"></span><span id="run-label">Fetch data</span></button>
+  </form>
+
+  <div id="banners"></div>
+
+  <div id="content">
+    <p class="intro">Pick a symbol and press <b>Fetch data</b>.</p>
+  </div>
+
+  <!-- Persistent Tastytrade panel: moved into the report grid after each render so ticket state survives refreshes. -->
+  <div class="card" id="trade-card" style="margin-top:12px">
+    <div class="card-head">
+      <div><h2>Trade on Tastytrade</h2>
+        <div class="desc">Click a Bid or Ask in the option chain to add a leg (Ask = buy, Bid = sell). Limit orders only.</div></div>
+      <div class="badges" id="trade-badges"><span class="badge"><span class="dot"></span>Connecting…</span></div>
+    </div>
+    <div class="acct num" id="trade-acct"></div>
+    <div class="trade-grid">
+      <div>
+        <div class="sub-h">Order ticket</div>
+        <div class="legs" id="ticket-legs"></div>
+        <div class="ticket-fields">
+          <div class="field"><label for="t-qty">Quantity</label><input id="t-qty" type="number" min="1" value="1" step="1"></div>
+          <div class="field"><label for="t-price">Limit price</label><input id="t-price" type="number" min="0.01" step="0.05" placeholder="0.00"></div>
+          <div class="field"><label for="t-effect">Price effect</label>
+            <select id="t-effect"><option>Debit</option><option>Credit</option></select></div>
+          <div class="field"><label for="t-tif">Time in force</label>
+            <select id="t-tif"><option>Day</option><option>GTC</option></select></div>
+        </div>
+        <div class="hint" id="t-mid-hint"></div>
+        <div class="ticket-actions">
+          <button class="btn" id="t-preview" type="button">Preview (dry run)</button>
+          <button class="btn primary" id="t-place" type="button" disabled>Place order…</button>
+          <button class="btn" id="t-clear" type="button">Clear</button>
+        </div>
+        <div class="hint" id="t-gate">Preview the order first - Place unlocks once Tastytrade validates this exact ticket.</div>
+        <div id="t-result"></div>
+      </div>
+      <div>
+        <div class="card-head"><div class="sub-h">Working orders</div>
+          <button class="btn small" id="orders-refresh" type="button">Refresh</button></div>
+        <div id="orders"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<dialog class="confirm" id="confirm">
+  <form method="dialog">
+    <div class="d-body" id="confirm-body"></div>
+    <div class="d-foot">
+      <button class="btn" value="cancel" type="submit">Cancel</button>
+      <button class="btn danger" value="send" id="confirm-send" type="submit">Send order</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}
