@@ -1,0 +1,45 @@
+# EMA crossover (app/services/framework/strategy/ema_crossover.py) - a second strategy to run alongside.
+name: ema_crossover
+class: ema_crossover
+broker: tastytrade
+data_provider: yahoo
+symbols: [QQQ]
+timeframe: 15m
+capital: 25000
+
+use_ema_filter: false
+use_adx_filter: true
+use_trailing_stop: true
+
+params: {fast: ema_fast, slow: ema_slow, exit_on_cross_back: true}
+indicators:
+  ema: {enabled: true, lengths: {fast: 9, slow: 21}}
+  atr: {enabled: true, length: 14}
+filters:
+  adx: {min: 18}
+  session: {enabled: true, start: "10:00", end: "15:15"}
+entries:
+  allow_long: true
+  allow_short: false
+  order_types: {market: true, limit: false, stop: false, stop_limit: false}
+exits:
+  stop_loss: {enabled: true, method: atr, atr_mult: 1.5}
+  take_profit: {enabled: true, method: risk_reward, risk_reward: 2.5}
+  trailing_stop: {method: atr, atr_mult: 2.0, activate_after_r: 1.0}
+  session_close: {enabled: true, time: "15:55"}
+risk:
+  sizing: atr
+  atr: {risk_dollars: 150, atr_mult: 1.5}
+  max_open_positions: 1
+  max_risk_exposure_pct: 2
+costs: {slippage_ticks: 1, commission_per_share: 0.0}
+backtest: {provider: yahoo, days: 59}
+optimization:
+  method: random
+  objective: profit_factor
+  samples: 25
+  min_trades: 5
+  parameters:
+    ema_fast: {start: 5, end: 15, step: 1}
+    ema_slow: {start: 18, end: 40, step: 2}
+  constraints: ["ema_fast < ema_slow"]

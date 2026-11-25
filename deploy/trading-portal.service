@@ -1,0 +1,27 @@
+# systemd unit for the portal on a Linux VPS without Docker (see docs/framework/DEPLOYMENT.md).
+#   sudo cp deploy/trading-portal.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now trading-portal
+[Unit]
+Description=Trading portal and framework
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trader
+WorkingDirectory=/opt/trading-portal
+EnvironmentFile=/opt/trading-portal/deploy/portal.env
+Environment=TZ=America/New_York
+ExecStart=/opt/trading-portal/.venv/bin/python main.py --host 127.0.0.1 --no-browser
+# Headless framework only (no web portal) instead:
+# ExecStart=/opt/trading-portal/.venv/bin/python -m app.services.framework run
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGINT
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

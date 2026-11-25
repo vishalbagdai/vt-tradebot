@@ -642,11 +642,58 @@ def _w_api_request(cur, p):
             today_date = UTC_DATE(), last_request = UTC_TIMESTAMP(6)""", p)
 
 
+# ---------------- trading framework (app/services/framework, sql/005_framework.sql) ----------------
+def _fw_time(ts):
+    return None if ts is None else utc_text(datetime.fromtimestamp(float(ts), timezone.utc))
+
+
+def _w_fw_config(cur, p):
+    _exec(cur, """INSERT INTO fw_configurations (config_hash, name, kind, body)
+        VALUES (%(hash)s, %(name)s, %(kind)s, %(body)s) ON DUPLICATE KEY UPDATE id = id""", p)
+
+
+def _w_fw_order(cur, p):
+    _exec(cur, """INSERT INTO fw_orders (uid, client_id, strategy, mode, symbol, side, quantity, order_type, intent,
+            limit_price, stop_price, status, filled_quantity, avg_fill_price, broker_order_id, reason, reject_reason,
+            submitted_at, updated_at)
+        VALUES (%(id)s, %(client_id)s, %(strategy)s, %(mode)s, %(symbol)s, %(side)s, %(qty)s, %(type)s, %(intent)s,
+            %(limit_price)s, %(stop_price)s, %(status)s, %(filled_qty)s, %(avg_fill_price)s, %(broker_order_id)s,
+            %(reason)s, %(reject_reason)s, %(submitted_at)s, %(updated_at)s)
+        ON DUPLICATE KEY UPDATE status = VALUES(status), filled_quantity = VALUES(filled_quantity),
+            avg_fill_price = VALUES(avg_fill_price), broker_order_id = VALUES(broker_order_id),
+            reject_reason = VALUES(reject_reason), updated_at = VALUES(updated_at)""", p)
+
+
+def _w_fw_execution(cur, p):
+    _exec(cur, """INSERT INTO fw_executions (uid, order_uid, strategy, mode, symbol, side, quantity, price,
+            commission_usd, slippage, intent, executed_at)
+        VALUES (%(id)s, %(order_id)s, %(strategy)s, %(mode)s, %(symbol)s, %(side)s, %(qty)s, %(price)s,
+            %(commission)s, %(slippage)s, %(intent)s, %(executed_at)s)
+        ON DUPLICATE KEY UPDATE id = id""", p)
+
+
+def _w_fw_trade(cur, p):
+    _exec(cur, """INSERT INTO fw_trades (uid, strategy, mode, symbol, side, quantity, entry_at, entry_price, exit_at,
+            exit_price, exit_date_et, pnl_usd, commission_usd, r_multiple, bars_held, mae_usd, mfe_usd, entry_reason,
+            exit_reason)
+        VALUES (%(id)s, %(strategy)s, %(mode)s, %(symbol)s, %(side)s, %(qty)s, %(entry_at)s, %(entry_price)s,
+            %(exit_at)s, %(exit_price)s, %(exit_date_et)s, %(pnl)s, %(commission)s, %(r_multiple)s, %(bars_held)s,
+            %(mae)s, %(mfe)s, %(entry_reason)s, %(exit_reason)s)
+        ON DUPLICATE KEY UPDATE id = id""", p)
+
+
+def _w_fw_metrics(cur, p):
+    _exec(cur, """INSERT INTO fw_metrics (kind, name, config_hash, mode, body)
+        VALUES (%(kind)s, %(name)s, %(config_hash)s, %(mode)s, %(body)s)""", p)
+
+
 WRITERS = {
     "run_start": _w_run_start, "run_end": _w_run_end, "version": _w_version, "settings": _w_settings,
     "scan": _w_scan, "trade_open": _w_trade_open, "trade_close": _w_trade_close, "mark": _w_mark,
     "order": _w_order, "order_status": _w_order_status, "event": _w_event, "control": _w_control,
     "breaker": _w_breaker, "api_request": _w_api_request,
+    "fw_config": _w_fw_config, "fw_order": _w_fw_order, "fw_execution": _w_fw_execution, "fw_trade": _w_fw_trade,
+    "fw_metrics": _w_fw_metrics,
 }
 
 
@@ -1480,6 +1527,27 @@ def record_breaker(db_path, event: str, at, md, day_pnl=None, limit=None, source
 
 
 # ---------------- command line ----------------
+FRAMEWORK_KINDS = {"config", "order", "execution", "trade", "metrics"}
+
+
+@_enabled
+def record_framework(kind: str, data: dict) -> None:
+    """Queue one framework row (kind: config, order, execution, trade, metrics) without waiting for MySQL."""
+    if kind not in FRAMEWORK_KINDS:
+        raise ValueError(f"unknown framework record kind {kind!r}")
+    d = dict(data)
+    if kind == "order":
+        d["submitted_at"], d["updated_at"] = _fw_time(d.get("created_ts")), _fw_time(d.get("updated_ts"))
+    elif kind == "execution":
+        d["executed_at"] = _fw_time(d.get("ts"))
+    elif kind == "trade":
+        d["entry_at"], d["exit_at"] = _fw_time(d.get("entry_ts")), _fw_time(d.get("exit_ts"))
+        d["exit_date_et"] = et_date(datetime.fromtimestamp(float(d["exit_ts"]), timezone.utc))
+    elif kind in ("config", "metrics"):
+        d["body"] = _json(scrub(d.get("body")))
+    _submit(f"fw_{kind}", d)
+
+
 def main(argv: list[str]) -> int:
     if argv != ["status"]:
         print("usage: python -m app.models.tradebot_db status   (connect, apply migrations, show row counts)")

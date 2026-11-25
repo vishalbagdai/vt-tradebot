@@ -36,6 +36,7 @@ TIMEOUT = 30
 ACTIONS = ("Buy to Open", "Sell to Open", "Buy to Close", "Sell to Close")
 PRICE_EFFECTS = ("Debit", "Credit")
 TIME_IN_FORCE = ("Day", "GTC")
+EQUITY_ORDER_TYPES = ("Market", "Limit", "Stop", "Stop Limit")
 MAX_LEGS = 4
 # CBOE-style (no padding) or OCC-style (root padded to 6) option symbol.
 OPTION_RE = re.compile(r"^([A-Z]{1,6})\s*(\d{6})([CP])(\d{8})$")
@@ -339,8 +340,10 @@ class TastyTrader:
 
     # ---------------- equity orders (momentum_scaling.py) ----------------
     @staticmethod
-    def build_equity_order(symbol: str, quantity, action: str) -> dict:
-        """Day market order for one stock / ETF, e.g. ('SPY', 10, 'Buy to Open')."""
+    def build_equity_order(symbol: str, quantity, action: str, order_type: str = "Market", price=None,
+                           stop_price=None, time_in_force: str = "Day") -> dict:
+        """Order for one stock / ETF, e.g. ('SPY', 10, 'Buy to Open'). Market by default; also Limit, Stop and
+        Stop Limit (used by app/services/framework)."""
         symbol = (symbol or "").strip().upper()
         if not EQUITY_RE.match(symbol):
             raise ValueError(f"invalid stock symbol: {symbol!r}")
@@ -352,12 +355,29 @@ class TastyTrader:
             raise ValueError(f"share quantity must be between 1 and {MAX_SHARES}")
         if action not in ACTIONS:
             raise ValueError(f"invalid action {action!r}")
-        return {"time-in-force": "Day", "order-type": "Market",
-                "legs": [{"instrument-type": "Equity", "symbol": symbol, "quantity": quantity, "action": action}]}
+        if order_type not in EQUITY_ORDER_TYPES:
+            raise ValueError(f"order type must be one of {', '.join(EQUITY_ORDER_TYPES)}")
+        if time_in_force not in TIME_IN_FORCE:
+            raise ValueError("time in force must be Day or GTC")
+        order = {"time-in-force": time_in_force, "order-type": order_type}
+        if order_type in ("Limit", "Stop Limit"):
+            limit = _f(price)
+            if not limit or limit <= 0:
+                raise ValueError(f"{order_type} order needs a limit price above 0")
+            order["price"] = f"{limit:.2f}"
+            order["price-effect"] = "Debit" if action.startswith("Buy") else "Credit"
+        if order_type in ("Stop", "Stop Limit"):
+            stop = _f(stop_price)
+            if not stop or stop <= 0:
+                raise ValueError(f"{order_type} order needs a stop trigger above 0")
+            order["stop-trigger"] = f"{stop:.2f}"
+        order["legs"] = [{"instrument-type": "Equity", "symbol": symbol, "quantity": quantity, "action": action}]
+        return order
 
-    def place_equity(self, symbol: str, quantity, action: str) -> dict:
-        """Market order for shares. Honors DRY_RUN exactly like place(): dry run = validated, not sent."""
-        payload = self.build_equity_order(symbol, quantity, action)
+    def place_equity(self, symbol: str, quantity, action: str, **order) -> dict:
+        """Order for shares (market unless order_type= is given). Honors DRY_RUN exactly like place(): dry run =
+        validated, not sent."""
+        payload = self.build_equity_order(symbol, quantity, action, **order)
         self.ensure_login()
         path = f"/accounts/{self.account}/orders" + ("/dry-run" if self.dry_run else "")
         data = self._call("POST", path, json=payload)["data"]
@@ -365,6 +385,16 @@ class TastyTrader:
         if not self.dry_run:
             out["order"] = _order_summary(data.get("order", {}))
         return out
+
+    def positions(self) -> list[dict]:
+        """Every open position in the account (raw Tastytrade fields)."""
+        self.ensure_login()
+        return self._call("GET", f"/accounts/{self.account}/positions")["data"]["items"]
+
+    def balances(self) -> dict:
+        """Account balances (raw Tastytrade fields)."""
+        self.ensure_login()
+        return self._call("GET", f"/accounts/{self.account}/balances")["data"]
 
 
 class TastyError(RuntimeError):

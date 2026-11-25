@@ -1,0 +1,72 @@
+# Trading framework - main configuration (app/services/framework, dashboard page /framework).
+# Change behaviour here, never in code. Percent values are percent (1 = 1%). Secrets: ${ENV_NAME} only.
+#
+# The single backtest / paper / live switch:   framework.mode   (a strategy file may override it with `mode:`;
+# `python -m app.services.framework --mode paper ...` overrides both for one run).
+
+framework:
+  mode: paper                 # backtest | paper | live
+  autostart: false            # true = start the enabled paper / live strategies when the portal starts
+  timezone: America/New_York
+  live_confirm: ""            # live mode only starts when this is exactly: I UNDERSTAND
+  database:
+    sqlite_path: framework.db # orders, executions, trades, metrics, configs (project root, git-ignored)
+    mirror_mysql: true        # also record into the portal's MySQL database when MYSQL_USER is set (sql/005)
+  logging:
+    level: INFO
+    json_file: logs/framework.jsonl   # structured log: signals, orders, fills, errors, broker responses, P&L
+    console: true
+  reports_dir: reports        # CSV / Excel / HTML backtest and optimization reports
+
+# Account protection - across ALL strategies.
+account:
+  starting_cash: 100000       # paper / backtest account size
+  max_daily_loss_pct: 3       # no new entries once the account is down this much today
+  daily_shutdown_loss_pct: 5  # flatten every strategy and stop until the next session
+  max_open_positions: 5
+  max_risk_exposure_pct: 10   # total $ at risk to the stops, as % of equity
+
+live_safety:
+  monitor_seconds: 5          # quote checks of stops / targets, and data polling
+  stale_data_bars: 3          # no new bar for this many bars (in market hours) = stale: no new entries
+  max_order_value: 50000      # live: reject any single order worth more
+  price_band_pct: 5           # live: reject limit / stop prices this far from the last price
+  flatten_on_emergency_stop: true
+  emergency_stop_portal: false  # true = the emergency stop also runs `stoptrade` for the whole portal
+  respect_trade_controls: true  # honor stoptrade / pausetrade / safe mode (Slack, commands.json)
+  circuit_breaker: {enabled: true, max_errors: 5, window_seconds: 300, cooldown_seconds: 900}
+  reconnect: {initial_delay: 1, max_delay: 60}
+
+# Brokers - several may be used at once; each strategy names the one it trades through in live mode.
+brokers:
+  paper: {type: paper}              # simulated fills (paper mode always simulates)
+  tastytrade: {type: tastytrade}    # the portal's Tastytrade client: TASTY_* env vars, DRY_RUN in .env
+
+# Market data - existing feeds first.
+data_providers:
+  yahoo: {type: yahoo}                          # Yahoo candles 1m..1d (the portal's CandleFeed)
+  tastytrade: {type: tastytrade, fallback: yahoo}  # Tastytrade live quotes, Yahoo bars
+  csv: {type: csv, path: data}                  # data/<SYMBOL>_<tf>.csv or <SYMBOL>_tick.csv (tick / second backtests)
+
+notifications:
+  events: [order, fill, error, risk, trade]
+  slack: {enabled: true}            # SLACK_WEBHOOK, like the rest of the portal
+  email:
+    enabled: false
+    smtp_host: ${SMTP_HOST}
+    smtp_port: 587
+    username: ${SMTP_USER}
+    password: ${SMTP_PASSWORD}
+    sender: ${SMTP_SENDER}
+    recipients: [you@example.com]
+  discord: {enabled: false, webhook_url: "${DISCORD_WEBHOOK_URL}"}
+  telegram: {enabled: false, bot_token: "${TELEGRAM_BOT_TOKEN}", chat_id: "${TELEGRAM_CHAT_ID}"}
+
+# Strategies run side by side, each with its own sizing and risk. `overrides` patch the file for this entry.
+strategies:
+  - file: strategies/ema_pullback_short.yaml
+    enabled: true
+  - file: strategies/ema_crossover.yaml
+    enabled: false
+    overrides:
+      symbols: [QQQ]

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      # config.py requires these; the tests never call any external service
+      TASTY_CLIENT_ID: ci
+      TASTY_CLIENT_SECRET: ci
+      TASTY_REFRESH_TOKEN: ci
+      FINNHUB_API_KEY: ci
+      SLACK_BOT_TOKEN: ci
+      SLACK_APP_TOKEN: ci
+      SLACK_ALLOWED_USERS: ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Validate framework configs
+        run: |
+          python -m app.services.framework validate
+          python -m app.services.framework --config configs/framework/examples/backtest.yaml validate
+          python -m app.services.framework --config configs/framework/examples/paper.yaml validate
+          python -m app.services.framework --config configs/framework/examples/live.yaml validate
+      - name: Tests with coverage
+        run: |
+          python -m coverage run --source=app/services/framework -m unittest discover -s tests -t . -v
+          python -m coverage report --skip-empty --fail-under=80
+          python -m coverage xml
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: coverage
+          path: coverage.xml
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t trading-portal:ci .
+      - name: Smoke test the image
+        run: |
+          docker run --rm --entrypoint python \
+            -e TASTY_CLIENT_ID=ci -e TASTY_CLIENT_SECRET=ci -e TASTY_REFRESH_TOKEN=ci -e FINNHUB_API_KEY=ci \
+            -e SLACK_BOT_TOKEN=ci -e SLACK_APP_TOKEN=ci -e SLACK_ALLOWED_USERS=ci \
+            trading-portal:ci -m app.services.framework validate

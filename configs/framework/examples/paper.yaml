@@ -1,0 +1,27 @@
+# Example: paper trading - live Yahoo bars + Tastytrade quotes (when TASTY_* is set), simulated fills.
+#   python -m app.services.framework --config configs/framework/examples/paper.yaml run
+# or set framework.autostart: true in framework.yaml and start the portal (python main.py), page /framework.
+framework:
+  mode: paper
+  database: {sqlite_path: framework.db, mirror_mysql: true}
+account:
+  starting_cash: 50000
+  max_daily_loss_pct: 3
+  daily_shutdown_loss_pct: 5
+  max_open_positions: 3
+live_safety:
+  monitor_seconds: 5
+  stale_data_bars: 3
+data_providers:
+  yahoo: {type: yahoo}
+  tastytrade: {type: tastytrade, fallback: yahoo}
+notifications:
+  events: [fill, error, risk, trade]
+  slack: {enabled: true}
+strategies:
+  - file: ../strategies/ema_pullback_short.yaml
+    data_provider: tastytrade
+    capital: 25000
+  - file: ../strategies/ema_crossover.yaml
+    enabled: true
+    capital: 25000

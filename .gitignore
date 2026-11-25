@@ -12,3 +12,13 @@ builder.db
 builder.lock
 builder_settings.json
 builder_settings.tmp
+framework.db
+framework.lock
+logs/
+reports/
+data/*.csv
+.coverage
+htmlcov/
+deploy/portal.env
+state/
+coverage.xml

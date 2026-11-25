@@ -21,6 +21,7 @@ Credentials and API keys are Windows environment variables read through `config.
 | SPX condor strategy | `/strategy`| `templates/strategy.html`   | `static/js/strategy.js`, `static/css/strategy.css`   |
 | Momentum strategy   | `/momentum`| `templates/momentum.html`   | `static/js/momentum.js`, `static/css/momentum.css`   |
 | Strategy builder    | `/builder` | `templates/builder.html`    | `static/js/builder.js`, `static/css/builder.css`     |
+| Framework           | `/framework` | `templates/framework.html` | `static/js/framework.js`, `static/css/framework.css` |
 | API usage           | `/usage`   | `templates/usage.html`      | `static/js/usage.js`, `static/css/usage.css`         |
 
 ## Layout
@@ -40,12 +41,15 @@ app/
     spx.py                  /api/spx/*        SPX condor strategy
     momentum.py             /api/momentum/*   momentum strategy
     builder.py              /api/builder/*    Strategy Builder (delegates to strategy_builder/api.py)
+    framework.py            /api/framework/*  Trading framework (delegates to framework/api.py) + report files
   services/                 trading logic, moved here unchanged
     spx_condor.py  spx_settings.py  spx_options_data.py
     momentum_scaling.py  momentum_settings.py
     tasty_trading.py  trade_control.py  notify_slack.py  slack_commands.py
     finnhub_rsi.py  twelvedata_ema.py  api_usage.py
     strategy_builder/       engine, rules, indicators, backtest, store, config, api.py
+    framework/              trading framework: backtest / optimize / paper / live any configured strategy
+configs/framework/          framework.yaml, strategies/*.yaml, examples/{backtest,paper,live}.yaml
   models/
     tradebot_db.py          MySQL trade database (schema migrations stay in sql/)
   templates/
@@ -79,7 +83,20 @@ python -m app.services.spx_options_data --symbol SPX --json
 python -m app.services.notify_slack "hello"
 python -m app.models.tradebot_db status
 python -m scripts.import_sqlite_to_mysql
+python -m app.services.framework list                       # trading framework: strategies in the config
+python -m app.services.framework backtest ema_pullback_short --days 59
+python -m app.services.framework optimize ema_pullback_short --method walk_forward
+python -m app.services.framework run --mode paper           # headless paper trading
 ```
+
+## Trading framework
+
+A config-driven framework for backtesting, optimizing, paper trading and live trading any strategy, built on the
+portal's existing Tastytrade client, Yahoo feeds, trade controls, Slack and MySQL. Strategies, filters, entries,
+exits, risk and the backtest / paper / live mode all come from `configs/framework/*.yaml`. The dashboard page is
+`/framework`. See [app/services/framework/README.md](app/services/framework/README.md),
+[docs/framework/ARCHITECTURE.md](docs/framework/ARCHITECTURE.md) and
+[docs/framework/DEPLOYMENT.md](docs/framework/DEPLOYMENT.md).
 
 ## Adding a page
 

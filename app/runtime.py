@@ -1,5 +1,5 @@
-"""Long-lived objects shared by every route: the Tastytrade client, the trade controls, the three strategy engines
-and this server run's trade token.
+"""Long-lived objects shared by every route: the Tastytrade client, the trade controls, the three strategy engines,
+the trading framework (app/services/framework) and this server run's trade token.
 
 Created once, on first import (create_app imports the routes, which import this), and started / stopped by main.py.
 """
@@ -7,6 +7,8 @@ Created once, on first import (create_app imports the routes, which import this)
 import secrets
 import time
 
+from app.services.framework.api import FrameworkApi
+from app.services.framework.live.manager import FrameworkManager
 from app.services.momentum_scaling import MomentumEngine
 from app.services.notify_slack import send_slack
 from app.services.spx_condor import SpxCondorEngine
@@ -35,6 +37,8 @@ engine = SpxCondorEngine(trader, control)
 momentum = MomentumEngine(trader, control)
 builder = BuilderEngine(trader, control)
 builder_api = BuilderApi(builder)
+framework = FrameworkManager(trader=trader, control=control)  # configs/framework/framework.yaml
+framework_api = FrameworkApi(framework)
 
 
 def order_mode():

@@ -1,0 +1,59 @@
+# Trading portal + framework with its MySQL trade database.
+#   cp deploy/portal.env.example deploy/portal.env    # fill in, keep it private (git-ignored)
+#   docker compose up -d --build
+#   open http://127.0.0.1:8765/framework              # on a VPS: through an SSH tunnel, see DEPLOYMENT.md
+services:
+  portal:
+    build: .
+    image: trading-portal:latest
+    restart: unless-stopped
+    env_file: deploy/portal.env
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+    ports:
+      - "127.0.0.1:8765:8765"     # never publish the dashboard on a public interface
+    volumes:
+      - portal-state:/app/state
+      - ./configs:/app/configs:ro # edit configs on the host, then "Reload config" on /framework
+    depends_on:
+      mysql:
+        condition: service_healthy
+    stop_grace_period: 30s        # lets main.py stop the engines and flush MySQL / Slack
+
+  # Headless alternative: the framework without the web portal. Start with
+  #   docker compose --profile headless up -d framework
+  # (do not run it together with the portal's framework - framework.lock allows one trader per volume).
+  framework:
+    image: trading-portal:latest
+    profiles: ["headless"]
+    restart: unless-stopped
+    env_file: deploy/portal.env
+    environment:
+      MYSQL_HOST: mysql
+    command: ["python", "-m", "app.services.framework", "run"]
+    volumes:
+      - portal-state:/app/state
+      - ./configs:/app/configs:ro
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-tradebot}
+      MYSQL_USER: ${MYSQL_USER:-tradebot}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env next to docker-compose.yml}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      retries: 10
+
+volumes:
+  portal-state:
+  mysql-data:

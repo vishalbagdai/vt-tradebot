@@ -1,0 +1,21 @@
+# Example: backtest both strategies together on one shared account (portfolio-level limits apply).
+#   python -m app.services.framework --config configs/framework/examples/backtest.yaml backtest ema_pullback_short ema_crossover
+# Tick / second data: put data/SPY_tick.csv (time,price,size) or data/SPY_5s.csv (time,open,high,low,close,volume)
+# in place and use --provider csv with timeframe 5s / 1m / ... (ticks are resampled).
+framework:
+  mode: backtest
+  reports_dir: reports
+account:
+  starting_cash: 100000
+  max_daily_loss_pct: 3
+  daily_shutdown_loss_pct: 5
+data_providers:
+  yahoo: {type: yahoo}
+  csv: {type: csv, path: data}
+strategies:
+  - file: ../strategies/ema_pullback_short.yaml
+    overrides:
+      costs: {commission_per_share: 0.005, commission_min: 1.0, slippage_ticks: 1, spread_ticks: 1,
+              partial_fills: {enabled: true, max_volume_pct: 5}}
+  - file: ../strategies/ema_crossover.yaml
+    enabled: true

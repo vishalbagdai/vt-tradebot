@@ -42,6 +42,11 @@ tracked in `schema_migrations`. **Never edit or drop anything in an applied file
 | `control_changes` | trade-control command (stoptrade, pausetrade_30m, ...): source (slack, commands_file, cli, auto), resulting state |
 | `daily_breaker` | daily-loss breaker trip or reset |
 | `api_request_counts` | aggregate third-party request counters per provider and request type (failed attempts count; cache hits do not) |
+| `fw_orders` | trading-framework order (`005_framework.sql`): strategy, mode (backtest/paper/live), symbol, side, type, intent (entry/exit), limit/stop, status, fills, broker order id. `client_id` is the idempotency key |
+| `fw_executions` | trading-framework fill: price, quantity, commission, slippage |
+| `fw_trades` | trading-framework round trip: entry/exit, P&L, R multiple, MAE/MFE, bars held, reasons |
+| `fw_metrics` | backtest / optimization result (metrics JSON) |
+| `fw_configurations` | strategy configuration snapshot by hash (secrets scrubbed) |
 
 ## Views
 
@@ -62,6 +67,9 @@ and recompute the rates.
 **`v_gate_blockers`**: per ISO week (`week_start` = Monday), strategy, mode and scan type: how often each
 checklist gate failed (`times_failed`), how often it was the first failing gate (`times_first_blocker`), and
 that as a share of the week's scans (`pct_of_scans`). Filter `scan_type = 'execute'` for the automatic scans.
+
+**`v_fw_strategy_performance`**: trading-framework closed trades by strategy and mode: trades, wins,
+`win_rate_pct`, `net_pnl_usd`, `avg_trade_usd`, `avg_r`, `profit_factor`, first and last trade times.
 
 **`v_daily_pnl`**: realized P&L per US/Eastern exit date and mode, with trades closed, wins, losses and a
 running total per mode (`running_pnl_usd`).

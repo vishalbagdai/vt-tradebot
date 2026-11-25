@@ -12,6 +12,7 @@ NAV_ITEMS = (
     {"endpoint": "pages.strategy", "label": "SPX condor strategy"},
     {"endpoint": "pages.momentum", "label": "Momentum strategy"},
     {"endpoint": "pages.builder", "label": "Strategy builder"},
+    {"endpoint": "pages.framework", "label": "Framework"},
     {"endpoint": "pages.usage", "label": "API usage"},
 )
 
@@ -40,6 +41,11 @@ def momentum():
 @bp.get("/builder")
 def builder():
     return render_template("builder.html")
+
+
+@bp.get("/framework")
+def framework():
+    return render_template("framework.html")
 
 
 @bp.get("/usage")

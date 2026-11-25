@@ -14,7 +14,7 @@ from app.runtime import MAX_BODY, TRADE_TOKEN
 from app.services.notify_slack import send_slack
 from app.services.tasty_trading import TastyError, TradingDisabled
 
-TOKEN_PREFIXES = ("/api/tasty/", "/api/spx/", "/api/momentum/", "/api/builder/")
+TOKEN_PREFIXES = ("/api/tasty/", "/api/spx/", "/api/momentum/", "/api/builder/", "/api/framework/")
 
 
 def json_response(status, obj):

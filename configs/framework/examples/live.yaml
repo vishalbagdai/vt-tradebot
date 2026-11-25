@@ -1,0 +1,39 @@
+# Example: LIVE trading through Tastytrade. Real money - read docs/framework/DEPLOYMENT.md first.
+# Three separate switches must all be set before a single real order is sent:
+#   1. mode: live                                     (here, or --mode live)
+#   2. framework.live_confirm: "I UNDERSTAND"         (here)
+#   3. DRY_RUN=false in .env                          (the portal's existing Tastytrade switch)
+#   python -m app.services.framework --config configs/framework/examples/live.yaml run
+framework:
+  mode: live
+  live_confirm: ""            # set to: I UNDERSTAND
+account:
+  max_daily_loss_pct: 2
+  daily_shutdown_loss_pct: 3
+  max_open_positions: 2
+  max_risk_exposure_pct: 4
+live_safety:
+  monitor_seconds: 3
+  stale_data_bars: 2
+  max_order_value: 20000
+  price_band_pct: 3
+  flatten_on_emergency_stop: true
+  emergency_stop_portal: true
+  respect_trade_controls: true
+  circuit_breaker: {enabled: true, max_errors: 3, window_seconds: 300, cooldown_seconds: 1800}
+brokers:
+  tastytrade: {type: tastytrade}
+data_providers:
+  yahoo: {type: yahoo}
+  tastytrade: {type: tastytrade, fallback: yahoo}
+notifications:
+  events: [order, fill, error, risk, trade]
+  slack: {enabled: true}
+  telegram: {enabled: false, bot_token: "${TELEGRAM_BOT_TOKEN}", chat_id: "${TELEGRAM_CHAT_ID}"}
+strategies:
+  - file: ../strategies/ema_pullback_short.yaml
+    broker: tastytrade
+    data_provider: tastytrade
+    capital: 10000
+    overrides:
+      risk: {risk_per_trade_pct: 0.5, max_qty: 200}

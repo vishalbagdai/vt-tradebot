@@ -8,6 +8,7 @@ Pages (each with the same top navigation bar, app/templates/partials/nav.html):
     /strategy   SPX condor strategy (app/services/spx_condor.py, settings in spx_settings.py)
     /momentum   Momentum strategy on SPY / QQQ / TQQQ shares (app/services/momentum_scaling.py)
     /builder    Strategy builder - momentum, day/swing, trend following, mean reversion or custom rules
+    /framework  Trading framework - config-driven strategies: backtest, optimize, paper and live trading
     /usage      API usage - recorded provider requests
 
 The JSON API is in app/routes/; /api/tasty/* previews, places and cancels limit orders through tasty_trading.py.
@@ -44,7 +45,7 @@ from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler
 
 from app import create_app
 from app.models import tradebot_db
-from app.runtime import builder, control, engine, momentum, trader
+from app.runtime import builder, control, engine, framework, momentum, trader
 from app.services import momentum_settings, spx_settings
 from app.services.notify_slack import flush as flush_slack
 from app.services.notify_slack import identity, webhook_url
@@ -123,6 +124,17 @@ def main():
     momentum.start()
     if not builder.start():
         print("Strategy Builder: NOT started - another process is already running it.", flush=True)
+    fw = framework.cfg
+    if framework.load_error:
+        print(f"Trading framework: configuration error - {framework.load_error}", flush=True)
+    else:
+        print(f"Trading framework: {len(fw['strategies'])} strateg{'y' if len(fw['strategies']) == 1 else 'ies'} "
+              f"in {framework.config_path.name}, mode {fw['framework']['mode']}, "
+              f"{'autostart' if fw['framework']['autostart'] else 'start them'} at {url}/framework", flush=True)
+        if fw["framework"]["autostart"]:
+            out = framework.start()
+            print(f"Trading framework: started {', '.join(out['started']) or 'nothing'}"
+                  + "".join(f"; {n}: {e}" for n, e in out["errors"].items()), flush=True)
     watcher = CommandWatcher(control)
     watcher.start()
     slack_listener = SlackCommandListener(control)
@@ -139,6 +151,7 @@ def main():
         engine.stop()
         momentum.stop()
         builder.stop()
+        framework.shutdown()
         slack_listener.stop()
         server.server_close()
         tradebot_db.end_run()

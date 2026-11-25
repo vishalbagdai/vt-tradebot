@@ -311,13 +311,13 @@ class MigrationTests(unittest.TestCase):
     def test_runner_is_idempotent(self):
         fake = FakeDB()
         conn = fake.connect()
-        self.assertEqual(tradebot_db.run_migrations(conn, log=lambda m: None), [1, 2, 3, 4])
+        self.assertEqual(tradebot_db.run_migrations(conn, log=lambda m: None), [1, 2, 3, 4, 5])
         created = len(fake.matching("CREATE TABLE IF NOT EXISTS trades"))
         views = len(fake.matching("CREATE OR REPLACE VIEW"))
-        self.assertEqual((created, views), (1, 5))
+        self.assertEqual((created, views), (1, 6))
         self.assertEqual(tradebot_db.run_migrations(conn, log=lambda m: None), [])
         self.assertEqual(len(fake.matching("CREATE TABLE IF NOT EXISTS trades")), 1)
-        self.assertEqual(len(fake.matching("CREATE OR REPLACE VIEW")), 5)
+        self.assertEqual(len(fake.matching("CREATE OR REPLACE VIEW")), 6)
 
     def test_only_new_files_are_applied(self):
         fake = FakeDB()
@@ -327,8 +327,8 @@ class MigrationTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         for f in tradebot_db.SQL_DIR.glob("*.sql"):
             shutil.copy(f, tmp)
-        (tmp / "005_note.sql").write_text("ALTER TABLE trades ADD COLUMN note TEXT NULL;\n", encoding="utf-8")
-        self.assertEqual(tradebot_db.run_migrations(conn, sql_dir=tmp, log=lambda m: None), [5])
+        (tmp / "006_note.sql").write_text("ALTER TABLE trades ADD COLUMN note TEXT NULL;\n", encoding="utf-8")
+        self.assertEqual(tradebot_db.run_migrations(conn, sql_dir=tmp, log=lambda m: None), [6])
         self.assertEqual(tradebot_db.run_migrations(conn, sql_dir=tmp, log=lambda m: None), [])
 
     def test_split_sql(self):

@@ -7,8 +7,10 @@ the routing, the trading-call guard and the templates are exercised.
 import json
 import os
 import sys
+import tempfile
 import types
 import unittest
+from pathlib import Path
 
 for _name in ("TASTY_CLIENT_ID", "TASTY_CLIENT_SECRET", "TASTY_REFRESH_TOKEN", "FINNHUB_API_KEY",
               "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_ALLOWED_USERS"):
@@ -24,6 +26,22 @@ class FakeBuilderApi:
 
     def post(self, path, body):
         return 200, {"post": path, "body": body}
+
+
+class FakeFrameworkApi:
+    def __init__(self, reports_dir):
+        self.manager = types.SimpleNamespace(cfg={"framework": {"reports_dir": str(reports_dir)}})
+
+    def get(self, path):
+        return 200, {"get": path}
+
+    def post(self, path, body):
+        return 200, {"post": path, "body": body}
+
+
+REPORTS = tempfile.mkdtemp()
+(Path(REPORTS) / "run1").mkdir()
+(Path(REPORTS) / "run1" / "report.html").write_text("<h1>report</h1>", encoding="utf-8")
 
 
 class FakeEngine:
@@ -43,6 +61,7 @@ def _fake_runtime():
     rt.engine = rt.momentum = FakeEngine()
     rt.builder = object()
     rt.builder_api = FakeBuilderApi()
+    rt.framework_api = FakeFrameworkApi(REPORTS)
     rt.order_mode = lambda: "paper"
     rt.describe_ticket = lambda ticket: "order"
     return rt
@@ -52,8 +71,10 @@ sys.modules["app.runtime"] = _fake_runtime()
 from app import create_app  # noqa: E402
 
 PAGES = {"/": "Options Dashboard", "/index.html": "Options Dashboard", "/strategy": "SPX Iron Condor",
-         "/momentum": "Momentum Scaling", "/builder": "Strategy Builder", "/usage": "API Usage"}
-NAV_LABELS = ("Options dashboard", "SPX condor strategy", "Momentum strategy", "Strategy builder", "API usage")
+         "/momentum": "Momentum Scaling", "/builder": "Strategy Builder", "/framework": "Trading Framework",
+         "/usage": "API Usage"}
+NAV_LABELS = ("Options dashboard", "SPX condor strategy", "Momentum strategy", "Strategy builder", "Framework",
+              "API usage")
 
 
 class PortalTests(unittest.TestCase):
@@ -136,6 +157,24 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(r.get_json(), {"get": "/api/builder/strategy.json"})
         r = self.post("/api/builder/settings/reset", {"a": 1})
         self.assertEqual(r.get_json(), {"post": "/api/builder/settings/reset", "body": {"a": 1}})
+
+    def test_framework_calls_reach_framework_api_and_need_the_token(self):
+        self.assertEqual(self.get("/api/framework/state").status_code, 403)
+        r = self.get("/api/framework/state", headers={"X-Trade-Token": TOKEN})
+        self.assertEqual(r.get_json(), {"get": "/api/framework/state"})
+        r = self.post("/api/framework/emergency-stop", {"confirm": True})
+        self.assertEqual(r.get_json(), {"post": "/api/framework/emergency-stop", "body": {"confirm": True}})
+        self.assertEqual(self.post("/api/framework/start", token="stale").status_code, 403)
+
+    def test_framework_reports_are_served_only_to_the_dashboard(self):
+        r = self.get("/framework/reports/run1/report.html")
+        self.assertEqual((r.status_code, r.get_data(as_text=True)), (200, "<h1>report</h1>"))
+        r.close()
+        self.assertEqual(self.get("/framework/reports/../secret.txt").status_code, 404)
+        r = self.client.get("/framework/reports/run1/report.html", base_url="http://evil.example:8765")
+        self.assertEqual(r.status_code, 403)
+        with self.get("/static/js/framework.js") as r:
+            self.assertIn('meta[name="trade-token"]', r.get_data(as_text=True))
 
     def test_open_endpoints(self):
         self.assertEqual(self.get("/api/trade-control").get_json(), {"trading_enabled": True})
