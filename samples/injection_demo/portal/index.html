@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sample Portal</title>
+<script>
+  // Served by this portal with its access key filled in. The embedded component pages read the same keys from
+  // sessionStorage (same origin), so their write calls work without typing the key.
+  const ACCESS_KEY = {{ACCESS_KEY}};
+  try { sessionStorage.setItem("mf-key", ACCESS_KEY); sessionStorage.setItem("tc-key", ACCESS_KEY); } catch (e) {}
+</script>
+<style>
+  :root { --bg:#eef1f6; --panel:#fff; --text:#1c2230; --muted:#667085; --line:#dde2ea; --brand:#5b3fd6; --ok:#1a7f4b; --bad:#c2352b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0c0f14; --panel:#161b23; --text:#e6e9ef; --muted:#98a2b3; --line:#283040; --brand:#9a86ff; --ok:#4cc38a; --bad:#ff7a6e; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .top { background:var(--brand); color:#fff; padding:12px 16px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; }
+  .top b { font-size:17px; } .top nav { display:flex; gap:14px; flex-wrap:wrap; } .top a { color:#fff; opacity:.85; text-decoration:none; } .top a:hover { opacity:1; }
+  main { max-width:1200px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; min-width:0; }
+  h2 { font-size:15px; margin:0 0 4px; } .muted { color:var(--muted); } .ok { color:var(--ok); } .bad { color:var(--bad); }
+  p.note { margin:0 0 10px; font-size:13px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px; } .card b { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+  .two { display:grid; gap:16px; } @media (min-width:960px) { .two { grid-template-columns:1fr 1fr; } }
+  iframe { width:100%; height:760px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
+  table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; } .scroll { overflow-x:auto; }
+  button, input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 10px; }
+  button { cursor:pointer; } .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+</style>
+</head>
+<body>
+<div class="top">
+  <b>Sample Portal</b>
+  <nav><a href="#own">Own widget</a><a href="#embedded">Embedded components</a><a href="#host">Host hooks</a>
+       <a href="/api/data/routes">Data API</a><a href="/api/broker/routes">Broker API</a></nav>
+</div>
+<main>
+  <section id="own">
+    <h2>This portal's own widget</h2>
+    <p class="note muted">Built by the host against the two JSON APIs (<code>/api/data/quotes</code>, <code>/api/broker/account</code>, <code>POST /api/broker/orders</code>). It uses no component UI code.</p>
+    <div class="cards" id="watch"></div>
+    <div class="row">
+      <input id="qsym" value="SPY" aria-label="Symbol" style="width:90px">
+      <input id="qqty" type="number" value="5" min="1" aria-label="Quantity" style="width:80px">
+      <button id="qbuy">Quick buy</button><button id="qsell">Quick sell</button>
+      <span id="qmsg" class="muted"></span>
+    </div>
+    <div class="row muted" id="acct"></div>
+  </section>
+
+  <div class="two" id="embedded">
+    <section>
+      <h2>market_feeds page</h2>
+      <p class="note muted">The component's own page, embedded with an iframe: <code>/api/data/ui</code></p>
+      <iframe src="/api/data/ui" title="Market data feeds"></iframe>
+    </section>
+    <section>
+      <h2>tasty_connect page</h2>
+      <p class="note muted">The component's own page, embedded with an iframe: <code>/api/broker/ui</code></p>
+      <iframe src="/api/broker/ui" title="Tastytrade trading"></iframe>
+    </section>
+  </div>
+
+  <div class="two" id="host">
+    <section>
+      <h2>Audit log (after_order / on_fill hooks)</h2>
+      <div class="scroll"><table id="audit"><thead><tr><th>Time</th><th>Mode</th><th>Outcome</th><th>Order</th><th>Detail</th></tr></thead><tbody></tbody></table></div>
+    </section>
+    <section>
+      <h2>API usage (on_request hook, both components)</h2>
+      <div class="scroll"><table id="usage"><thead><tr><th>Provider</th><th>Request</th><th>Calls</th><th>Failures</th></tr></thead><tbody></tbody></table></div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const money = (v) => v == null ? "–" : Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+async function get(path) { const r = await fetch(path); const b = await r.json(); if (!r.ok) throw new Error(b.error); return b; }
+function cell(tr, t, cls) { const td = tr.insertCell(); td.textContent = t; if (cls) td.className = cls; }
+
+async function watch() {
+  try {
+    const {quotes, errors} = await get("/api/data/quotes?symbols=SPY,QQQ,IWM,TLT");
+    $("watch").replaceChildren(...Object.values(quotes).map((q) => {
+      const d = document.createElement("div"); d.className = "card";
+      const b = document.createElement("b"); b.textContent = money(q.price);
+      const s = document.createElement("span"); s.className = "muted"; s.textContent = `${q.symbol} · ${q.source}`;
+      d.append(b, s); return d; }));
+    if (Object.keys(errors).length) $("qmsg").textContent = Object.values(errors)[0];
+  } catch (e) { $("qmsg").textContent = e.message; }
+  try {
+    const a = await get("/api/broker/account");
+    $("acct").textContent = `Broker mode: ${a.mode} · cash ${money(a.cash)} · net liq ${money(a.net_liq)}`;
+  } catch (e) { $("acct").textContent = `Broker: ${e.message}`; }
+}
+
+async function quick(action) {
+  const body = {symbol: $("qsym").value.trim().toUpperCase(), quantity: +$("qqty").value, action, confirm: true};
+  const r = await fetch("/api/broker/orders", {method: "POST", headers: {"Content-Type": "application/json", "X-API-Key": ACCESS_KEY, "X-Order-Source": "portal-widget"}, body: JSON.stringify(body)});
+  const b = await r.json();
+  $("qmsg").textContent = r.ok ? `${b.description}: ${b.order ? b.order.status : (b.accepted ? "validated" : "rejected")}${b.errors.length ? " - " + b.errors.join("; ") : ""}` : `${r.status}: ${b.error}`;
+  $("qmsg").className = r.ok && b.accepted ? "ok" : "bad";
+  host(); watch();
+}
+
+async function host() {
+  try {
+    const {events} = await get("/api/host/audit");
+    const tb = $("audit").tBodies[0]; tb.replaceChildren();
+    for (const e of events) { const tr = tb.insertRow();
+      cell(tr, new Date(e.ts * 1000).toLocaleTimeString()); cell(tr, e.mode);
+      cell(tr, e.outcome, ["placed", "filled", "validated"].includes(e.outcome) ? "ok" : (e.outcome === "blocked" || e.outcome === "rejected" ? "bad" : ""));
+      cell(tr, e.order_id ?? "–"); cell(tr, [e.description, e.reason, (e.fills || []).join(", ")].filter(Boolean).join(" · ")); }
+    const u = await get("/api/host/usage");
+    const ub = $("usage").tBodies[0]; ub.replaceChildren();
+    for (const c of u.calls) { const tr = ub.insertRow(); cell(tr, c.provider); cell(tr, c.request, "muted"); cell(tr, c.count); cell(tr, c.failures, c.failures ? "bad" : ""); }
+  } catch (e) { /* the host endpoints are optional */ }
+}
+
+$("qbuy").onclick = () => quick("Buy to Open");
+$("qsell").onclick = () => quick("Sell to Close");
+watch(); host(); setInterval(watch, 5000); setInterval(host, 5000);
+</script>
+</body>
+</html>

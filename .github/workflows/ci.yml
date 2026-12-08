@@ -42,6 +42,12 @@ jobs:
           python -m coverage run --source=app/services/framework -m unittest discover -s tests -t . -v
           python -m coverage report --skip-empty --fail-under=80
           python -m coverage xml
+      - name: Component packages and the injection sample
+        run: |
+          pip install -e packages/market_feeds[yaml,flask] -e packages/tasty_connect
+          (cd packages/market_feeds && python -m unittest discover -s tests -v)
+          (cd packages/tasty_connect && python -m unittest discover -s tests -v)
+          (cd samples/injection_demo && python -m unittest discover -s tests -v)
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'ubuntu-latest'
         with:
