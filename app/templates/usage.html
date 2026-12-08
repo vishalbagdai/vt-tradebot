@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}API Usage{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/usage.css') }}">
+{% endblock %}
+{% block content %}
+<main class="wrap">
+  <header>
+    <div>
+      <h1>API Usage</h1>
+      <div class="sub">Recorded provider requests</div>
+    </div>
+    <div class="head-tools">
+      <button class="button primary" id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+  <section class="summary" aria-live="polite">
+    <div>
+      <div class="total-label">All recorded requests</div>
+      <div class="total" id="total">--</div>
+    </div>
+    <div class="stamp" id="stamp">Loading counts…</div>
+  </section>
+  <div class="message" id="message" role="status"></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Provider</th><th scope="col">Request</th><th scope="col" style="text-align:right">Total</th><th scope="col" style="text-align:right">Today (UTC)</th><th scope="col">Last request</th></tr></thead>
+      <tbody id="rows"><tr><td class="empty" colspan="5">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/usage.js') }}"></script>
+{% endblock %}

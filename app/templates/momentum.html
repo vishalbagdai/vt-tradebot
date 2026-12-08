@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Momentum Scaling{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/momentum.css') }}">
+{% endblock %}
+{% block content %}
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Momentum Scaling · SPY / QQQ / TQQQ</h1>
+      <div class="stamp" id="stamp">Loading…</div>
+    </div>
+    <div class="head-tools">
+      <button class="icon-btn" id="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
+    </div>
+  </header>
+
+  <div id="banners"></div>
+
+  <section class="tiles" aria-label="Status">
+    <div class="tile">
+      <div class="label">Automatic trading</div>
+      <div class="value" style="font-size:16px;margin-top:6px">
+        <label class="switch"><input type="checkbox" id="engine-toggle"><span class="track"></span><span id="engine-label">Off</span></label>
+      </div>
+      <div class="sub" id="engine-sub"></div>
+    </div>
+    <div class="tile"><div class="label">Order mode</div><div class="value" id="t-mode" style="font-size:16px">–</div><div class="sub" id="t-mode-sub"></div></div>
+    <div class="tile"><div class="label">Market</div><div class="value" id="t-market">–</div><div class="sub" id="t-market-sub"></div></div>
+    <div class="tile"><div class="label">Today's P&amp;L (realized + open)</div><div class="value num" id="t-today">–</div><div class="sub" id="t-today-sub"></div></div>
+    <div class="tile"><div class="label">Track record</div><div class="value num" id="t-record">–</div><div class="sub" id="t-record-sub"></div></div>
+  </section>
+
+  <div class="grid">
+    <section class="card full" aria-labelledby="lim-h">
+      <h2 id="lim-h">Daily limits</h2>
+      <div class="desc">Your limits for each trading day, saved with the other settings. Hitting the P&amp;L limits closes everything; hitting the trade counts stops new entries. All reset at midnight ET.</div>
+      <div id="limits"></div>
+      <form class="limit-form" id="limit-form" autocomplete="off" novalidate>
+        <label><span>Max loss per day</span><span class="unit">$ <input type="number" id="lim-loss" data-limit="MOM_DAILY_MAX_LOSS" min="1" step="any"></span></label>
+        <label><span>Max profit per day</span><span class="unit">$ <input type="number" id="lim-profit" data-limit="MOM_DAILY_MAX_PROFIT" min="1" step="any"></span></label>
+        <label><span>Max trades per day</span><input type="number" id="lim-trades" data-limit="MOM_MAX_TRADES_PER_DAY" min="0" step="1"></label>
+        <label><span>Max losing trades per day</span><input type="number" id="lim-losers" data-limit="MOM_MAX_LOSING_TRADES_PER_DAY" min="0" step="1"></label>
+        <div class="limit-foot">
+          <button class="btn primary" type="submit" id="lim-save">Save limits</button>
+          <span class="note">0 trades = no limit</span>
+          <span class="msg" id="lim-msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card full" aria-labelledby="pos-h">
+      <div class="card-head">
+        <div><h2 id="pos-h">Open positions</h2><div class="desc">Stops checked on live prices every few seconds; exits and adds decided on each closed candle.</div></div>
+        <div class="actions"><button class="btn danger" id="close-btn" type="button">Close all now</button></div>
+      </div>
+      <div id="positions"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="scan-h">
+      <div class="card-head">
+        <div><h2 id="scan-h">Signals &amp; entry checklist</h2><div class="desc">Breakout, failed breakout (trap), acceleration and stop run on closed candles. Entries need every check to pass.</div></div>
+        <div class="actions">
+          <button class="btn" id="preview-btn" type="button">Preview scan</button>
+          <button class="btn primary" id="trade-btn" type="button">Scan &amp; trade now</button>
+        </div>
+      </div>
+      <div id="scan"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="bt-h">
+      <div class="card-head">
+        <div><h2 id="bt-h">Backtest</h2><div class="desc">Replays recent Yahoo candles through the same rules with the current settings (fills at candle closes, no commissions).</div></div>
+        <form class="bt-form" id="bt-form">
+          <select id="bt-symbol" aria-label="Symbol"><option>SPY</option><option>QQQ</option><option>TQQQ</option></select>
+          <label class="unit"><input type="number" id="bt-days" min="1" max="59" value="5" aria-label="Days"> days</label>
+          <button class="btn primary" type="submit" id="bt-btn">Run backtest</button>
+        </form>
+      </div>
+      <div id="backtest"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="set-h">
+      <div class="card-head">
+        <div><h2 id="set-h">Settings</h2><div class="desc" id="set-desc">Defaults come from config.py; changes here are saved on top of them.</div></div>
+      </div>
+      <form id="settings-form" autocomplete="off" novalidate>
+        <div class="groups" id="groups"></div>
+        <div class="settings-foot">
+          <button class="btn primary" type="submit" id="save-btn">Save settings</button>
+          <button class="btn" type="button" id="revert-btn">Discard edits</button>
+          <button class="btn" type="button" id="reset-btn">Reset to config.py defaults</button>
+          <span class="msg" id="settings-msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card full" aria-labelledby="hist-h">
+      <h2 id="hist-h">Trade history</h2>
+      <div class="desc">Closed positions, newest first.</div>
+      <div class="table-wrap" id="history"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="log-h">
+      <h2 id="log-h">Event log</h2>
+      <div class="desc">Entries, adds, exits, daily-limit halts, setting changes and errors. Important ones also go to Slack.</div>
+      <div class="log" id="events"></div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/momentum.js') }}"></script>
+{% endblock %}

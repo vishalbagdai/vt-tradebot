@@ -1,0 +1,38 @@
+# Sample portal configuration. No secrets in here: API keys and Tastytrade credentials come from environment
+# variables (api_key_env below, TASTY_* for the broker).
+
+portal:
+  host: 127.0.0.1
+  port: 8790
+  api_key_env: SAMPLE_PORTAL_KEY      # access key for write calls; a random one is generated when unset
+  paper_sync_seconds: 5               # how often working paper orders are checked against new quotes
+  audit_log: logs/orders.jsonl        # after_order hook output (relative to this project)
+
+# market_feeds settings: lower priority = tried first. Yahoo when online, synthetic demo data otherwise.
+feeds:
+  providers:
+    yahoo:      {type: yahoo, priority: 10, rate_limit_per_min: 60, quote_ttl: 3}
+    twelvedata: {type: twelvedata, priority: 20, enabled: false, api_key_env: TWELVEDATA_API_KEY, rate_limit_per_min: 8}
+    finnhub:    {type: finnhub, priority: 30, enabled: false, api_key_env: FINNHUB_API_KEY, rate_limit_per_min: 60}
+    demo:       {type: demo, priority: 90}
+  stream:
+    poll_seconds: 5
+
+# tasty_connect settings. TASTY_* environment variables override these (credentials only come from there).
+broker:
+  mode: paper                 # paper | dry_run | live
+  env: live                   # live | cert (Tastytrade sandbox)
+  max_shares: 100
+  max_contracts: 1
+  allow_mode_switch: true     # the page may switch paper <-> dry_run
+  allow_live: false           # live orders stay impossible until this is true AND the mode is switched to live
+  paper_starting_cash: 50000
+
+# Host-side risk rules, enforced through the broker's before_order hook.
+risk:
+  max_order_notional: 25000
+  blocked_symbols: [GME, AMC]
+  trading_enabled: true
+
+# Also use Tastytrade quotes as a market_feeds provider (needs TASTY_* credentials; read-only API calls).
+use_tastytrade_quotes: false

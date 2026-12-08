@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Trading Framework{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/framework.css') }}">
+{% endblock %}
+{% block content %}
+<main class="wrap">
+  <header>
+    <div>
+      <h1>Trading Framework</h1>
+      <div class="sub" id="sub">Loading…</div>
+    </div>
+    <div class="head-tools">
+      <button class="button" id="refresh" type="button">Refresh</button>
+      <button class="button" id="reload" type="button" title="Re-read the YAML config files">Reload config</button>
+      <button class="button" id="start-all" type="button">Start enabled</button>
+      <button class="button" id="stop-all" type="button">Stop all</button>
+      <button class="button danger" id="estop" type="button">Emergency stop</button>
+      <button class="button icon" id="theme-btn" type="button" aria-label="Toggle light / dark theme">◐</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" role="alert" hidden></div>
+  <div class="message" id="message" role="status" aria-live="polite"></div>
+
+  <section aria-labelledby="h-account">
+    <h2 id="h-account">Account</h2>
+    <div class="tiles" id="tiles"></div>
+    <div class="limits" id="limits"></div>
+  </section>
+
+  <section aria-labelledby="h-strategies">
+    <h2 id="h-strategies">Strategies</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Strategy</th><th>Mode</th><th>Market</th><th>Status</th><th class="num">Capital</th>
+        <th class="num">Day P&amp;L</th><th>Risk</th><th>Last decision</th><th></th></tr></thead>
+      <tbody id="strategies"><tr><td class="empty" colspan="9">Loading…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <div class="grid-2">
+    <section aria-labelledby="h-positions">
+      <h2 id="h-positions">Open positions</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Strategy</th><th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Avg</th>
+          <th class="num">Mark</th><th class="num">Stop</th><th class="num">Target</th><th class="num">Open P&amp;L</th></tr></thead>
+        <tbody id="positions"></tbody>
+      </table></div>
+    </section>
+    <section aria-labelledby="h-orders">
+      <h2 id="h-orders">Open orders</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Strategy</th><th>Symbol</th><th>Intent</th><th>Side</th><th class="num">Qty</th>
+          <th>Type</th><th class="num">Limit</th><th class="num">Stop</th><th>Status</th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table></div>
+    </section>
+  </div>
+
+  <section aria-labelledby="h-signals">
+    <h2 id="h-signals">Signal checklist</h2>
+    <div id="signals" class="signals"></div>
+  </section>
+
+  <section aria-labelledby="h-equity">
+    <h2 id="h-equity">Session equity</h2>
+    <div class="chart" id="equity"></div>
+  </section>
+
+  <section aria-labelledby="h-history">
+    <h2 id="h-history">Trade history</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Exit</th><th>Strategy</th><th>Mode</th><th>Symbol</th><th>Side</th><th class="num">Qty</th>
+        <th class="num">Entry</th><th class="num">Exit</th><th class="num">P&amp;L</th><th class="num">R</th><th>Reason</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table></div>
+  </section>
+
+  <div class="grid-2">
+    <section aria-labelledby="h-backtest" class="panel">
+      <h2 id="h-backtest">Backtest</h2>
+      <div class="form">
+        <fieldset><legend>Strategies (run together on one account)</legend><div id="bt-strategies" class="checks"></div></fieldset>
+        <label>Days <input id="bt-days" type="number" min="1" max="3650" placeholder="config"></label>
+        <label>Data <select id="bt-provider"><option value="">strategy's provider</option></select></label>
+        <button class="button primary" id="bt-run" type="button">Run backtest</button>
+      </div>
+      <div id="bt-result" class="result"></div>
+    </section>
+    <section aria-labelledby="h-optimize" class="panel">
+      <h2 id="h-optimize">Optimization</h2>
+      <div class="form">
+        <label>Strategy <select id="opt-name"></select></label>
+        <label>Method <select id="opt-method">
+          <option value="">from config</option><option value="grid">Grid search</option>
+          <option value="random">Random search</option><option value="walk_forward">Walk-forward</option></select></label>
+        <label>Days <input id="opt-days" type="number" min="1" max="3650" placeholder="config"></label>
+        <button class="button primary" id="opt-run" type="button">Run optimization</button>
+      </div>
+      <div id="opt-result" class="result"></div>
+    </section>
+  </div>
+
+  <section aria-labelledby="h-config">
+    <details>
+      <summary><h2 id="h-config">Configuration</h2></summary>
+      <p class="sub" id="config-file"></p>
+      <pre id="config-text" class="config"></pre>
+    </details>
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/framework.js') }}"></script>
+{% endblock %}

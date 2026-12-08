@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Data Feeds</title>
+<style>
+  :root { --bg:#f7f8fa; --panel:#fff; --text:#1c2230; --muted:#667085; --line:#e3e6ec; --accent:#2f6fec;
+          --ok:#1a7f4b; --bad:#c2352b; --warn:#a86b00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10141b; --panel:#181d26; --text:#e6e9ef; --muted:#98a2b3; --line:#2a3140; --accent:#6b9bff;
+            --ok:#4cc38a; --bad:#ff7a6e; --warn:#f0b54a; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  h1 { font-size:18px; margin:0; } h2 { font-size:15px; margin:0 0 10px; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  .muted { color:var(--muted); } .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { font-weight:600; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  .scroll { overflow-x:auto; }
+  input, select, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  input[type=number] { width:76px; } button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  canvas { width:100%; height:220px; display:block; }
+  #msg { min-height:1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Market data feeds</h1>
+    <div class="row">
+      <label class="muted" for="key">Access key</label>
+      <input id="key" type="password" placeholder="only if your portal requires one" autocomplete="off">
+    </div>
+  </header>
+
+  <section>
+    <h2>Providers</h2>
+    <p class="muted" style="margin:0 0 8px">Tried in priority order (lowest first). A failing, disabled or rate-limited provider is skipped.</p>
+    <div class="scroll"><table id="providers"><thead><tr>
+      <th>Name</th><th>Type</th><th>Enabled</th><th>Priority</th><th>Rate/min</th><th>Quote TTL</th><th>Capabilities</th><th>API key</th><th>Health</th><th></th>
+    </tr></thead><tbody></tbody></table></div>
+    <div id="msg" class="muted"></div>
+  </section>
+
+  <section>
+    <h2>Live quotes</h2>
+    <div class="row" style="margin-bottom:8px">
+      <input id="symbols" value="SPY,QQQ,IWM" aria-label="Symbols" style="min-width:220px">
+      <select id="qprovider" aria-label="Provider"><option value="">auto (fallback chain)</option></select>
+      <label class="row"><input id="auto" type="checkbox" checked> refresh every 5 s</label>
+    </div>
+    <div class="scroll"><table id="quotes"><thead><tr><th>Symbol</th><th class="num">Price</th><th class="num">Bid</th><th class="num">Ask</th><th>Source</th><th>Time</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Bars</h2>
+    <div class="row" style="margin-bottom:8px">
+      <input id="bsym" value="SPY" aria-label="Symbol" style="width:90px">
+      <select id="btf" aria-label="Timeframe"><option>1m</option><option selected>5m</option><option>15m</option><option>1h</option><option>4h</option><option>1d</option></select>
+      <input id="blimit" type="number" value="120" min="10" max="1000" aria-label="Bars">
+      <button id="bload">Load</button>
+      <span id="binfo" class="muted"></span>
+    </div>
+    <canvas id="chart" width="1000" height="220" aria-label="Closing prices"></canvas>
+  </section>
+</main>
+<script>
+"use strict";
+const BASE = location.pathname.replace(/\/ui\/?$/, "");
+const AUTH_HEADER = new URLSearchParams(location.search).get("auth_header") || "X-API-Key";
+const $ = (id) => document.getElementById(id);
+const fmt = (v) => v == null ? "–" : Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const ago = (ts) => !ts ? "–" : `${Math.max(0, Math.round(Date.now() / 1000 - ts))}s ago`;
+
+try { $("key").value = sessionStorage.getItem("mf-key") || ""; } catch (e) {}
+$("key").addEventListener("change", () => { try { sessionStorage.setItem("mf-key", $("key").value); } catch (e) {} });
+
+async function api(path, opts = {}) {
+  const headers = {"Content-Type": "application/json"};
+  if ($("key").value) headers[AUTH_HEADER] = $("key").value;
+  const r = await fetch(BASE + path, {...opts, headers});
+  const body = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  return body;
+}
+function cell(tr, text, cls) { const td = tr.insertCell(); td.textContent = text; if (cls) td.className = cls; return td; }
+function input(type, value, attrs = {}) { const i = document.createElement("input"); i.type = type; if (type === "checkbox") i.checked = value; else i.value = value; Object.assign(i, attrs); return i; }
+
+async function loadProviders() {
+  const data = await api("/providers");
+  const tbody = $("providers").tBodies[0]; tbody.replaceChildren();
+  const sel = $("qprovider"), keep = sel.value; sel.length = 1;
+  for (const p of data.providers) {
+    const tr = tbody.insertRow();
+    cell(tr, p.name); cell(tr, p.type, "muted");
+    const en = input("checkbox", p.enabled, {"aria-label": `enable ${p.name}`}); tr.insertCell().append(en);
+    const pr = input("number", p.priority, {min: 0}); tr.insertCell().append(pr);
+    const rl = input("number", p.rate_limit_per_min, {min: 0, title: "0 = unlimited"}); tr.insertCell().append(rl);
+    const qt = input("number", p.quote_ttl, {min: 0, step: "0.5"}); tr.insertCell().append(qt);
+    cell(tr, p.capabilities.join(", "), "muted");
+    const key = input("password", "", {placeholder: p.api_key_set ? "set ✓ (replace)" : (p.api_key_env ? `env ${p.api_key_env}` : "not needed?"), autocomplete: "off", style: "width:140px"});
+    tr.insertCell().append(key);
+    const health = p.last_error && (!p.last_ok || p.last_error_at > p.last_ok)
+      ? cell(tr, "error", "bad") : cell(tr, p.last_ok ? `ok · ${p.calls} calls` : "idle", p.last_ok ? "ok" : "muted");
+    if (p.last_error) health.title = p.last_error;
+    const save = document.createElement("button"); save.textContent = "Save"; tr.insertCell().append(save);
+    save.onclick = async () => {
+      const patch = {enabled: en.checked, priority: +pr.value, rate_limit_per_min: +rl.value, quote_ttl: +qt.value};
+      if (key.value) patch.api_key = key.value;
+      try { await api(`/providers/${encodeURIComponent(p.name)}`, {method: "PATCH", body: JSON.stringify(patch)});
+            say(`Saved ${p.name}.`, "ok"); loadProviders(); }
+      catch (e) { say(`${p.name}: ${e.message}`, "bad"); }
+    };
+    if (p.capabilities.includes("quote")) sel.add(new Option(p.name, p.name));
+  }
+  sel.value = keep;
+}
+function say(text, cls) { $("msg").textContent = text; $("msg").className = cls; }
+
+async function loadQuotes() {
+  const syms = $("symbols").value.replace(/\s+/g, "");
+  if (!syms) return;
+  const prov = $("qprovider").value;
+  try {
+    const data = await api(`/quotes?symbols=${encodeURIComponent(syms)}${prov ? `&provider=${encodeURIComponent(prov)}` : ""}`);
+    const tbody = $("quotes").tBodies[0]; tbody.replaceChildren();
+    for (const q of Object.values(data.quotes)) {
+      const tr = tbody.insertRow();
+      cell(tr, q.symbol); cell(tr, fmt(q.price), "num"); cell(tr, fmt(q.bid), "num"); cell(tr, fmt(q.ask), "num");
+      cell(tr, q.source, "muted"); cell(tr, ago(q.ts), "muted");
+    }
+    for (const [s, err] of Object.entries(data.errors)) { const tr = tbody.insertRow(); cell(tr, s); const td = cell(tr, err, "bad"); td.colSpan = 5; td.style.whiteSpace = "normal"; }
+  } catch (e) { say(`Quotes: ${e.message}`, "bad"); }
+}
+
+async function loadBars() {
+  const sym = $("bsym").value.trim(), tf = $("btf").value, limit = $("blimit").value;
+  try {
+    const data = await api(`/bars?symbol=${encodeURIComponent(sym)}&timeframe=${tf}&limit=${limit}`);
+    $("binfo").textContent = `${data.bars.length} bars from ${data.source}`;
+    draw(data.bars.map((b) => b.c));
+  } catch (e) { $("binfo").textContent = e.message; draw([]); }
+}
+function draw(values) {
+  const c = $("chart"), ctx = c.getContext("2d"), w = c.width, h = c.height, css = getComputedStyle(document.documentElement);
+  ctx.clearRect(0, 0, w, h);
+  if (values.length < 2) return;
+  const lo = Math.min(...values), hi = Math.max(...values), pad = 12, span = hi - lo || 1;
+  ctx.strokeStyle = css.getPropertyValue("--line"); ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const y = pad + (h - 2 * pad) * i / 4; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+  ctx.strokeStyle = css.getPropertyValue("--accent"); ctx.lineWidth = 2; ctx.beginPath();
+  values.forEach((v, i) => { const x = i / (values.length - 1) * w, y = pad + (h - 2 * pad) * (1 - (v - lo) / span); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.stroke();
+  ctx.fillStyle = css.getPropertyValue("--muted"); ctx.font = "12px system-ui";
+  ctx.fillText(fmt(hi), 4, pad + 12); ctx.fillText(fmt(lo), 4, h - 4);
+}
+
+$("bload").onclick = loadBars;
+$("symbols").addEventListener("change", loadQuotes);
+$("qprovider").addEventListener("change", loadQuotes);
+setInterval(() => { if ($("auto").checked) loadQuotes(); }, 5000);
+setInterval(() => loadProviders().catch(() => {}), 15000);
+loadProviders().catch((e) => say(e.message, "bad")); loadQuotes(); loadBars();
+</script>
+</body>
+</html>

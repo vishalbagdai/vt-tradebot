@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tastytrade Trading</title>
+<style>
+  :root { --bg:#f7f8fa; --panel:#fff; --text:#1c2230; --muted:#667085; --line:#e3e6ec; --accent:#2f6fec;
+          --ok:#1a7f4b; --bad:#c2352b; --warn:#a86b00; --live:#c2352b; --paper:#1a7f4b; --dry:#a86b00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10141b; --panel:#181d26; --text:#e6e9ef; --muted:#98a2b3; --line:#2a3140; --accent:#6b9bff;
+            --ok:#4cc38a; --bad:#ff7a6e; --warn:#f0b54a; --live:#ff7a6e; --paper:#4cc38a; --dry:#f0b54a; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:16px; display:grid; gap:16px; grid-template-columns:minmax(0,1fr); }
+  @media (min-width:900px) { main { grid-template-columns:minmax(0,1fr) minmax(0,1.4fr); } .wide { grid-column:1 / -1; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; min-width:0; }
+  h1 { font-size:18px; margin:0; } h2 { font-size:15px; margin:0 0 10px; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  .muted { color:var(--muted); } .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:12px; letter-spacing:.04em; text-transform:uppercase; border:1px solid currentColor; }
+  .m-paper { color:var(--paper); } .m-dry_run { color:var(--dry); } .m-live { color:var(--live); }
+  table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { font-weight:600; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  .scroll { overflow-x:auto; } .num { text-align:right; font-variant-numeric:tabular-nums; }
+  input, select, button, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--bad); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:8px; }
+  .grid label { display:grid; gap:3px; font-size:12px; color:var(--muted); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:10px; }
+  .stat b { display:block; font-size:18px; font-variant-numeric:tabular-nums; } .stat span { font-size:12px; color:var(--muted); }
+  pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px; white-space:pre-wrap; word-break:break-word; margin:8px 0 0; max-height:260px; overflow:auto; }
+  textarea { width:100%; min-height:110px; font-family:ui-monospace, Consolas, monospace; font-size:12px; }
+  details summary { cursor:pointer; color:var(--muted); margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <header class="wide">
+    <div class="row"><h1>Tastytrade</h1><span id="mode" class="badge">…</span><span id="env" class="muted"></span></div>
+    <div class="row">
+      <select id="modesel" aria-label="Trading mode" hidden></select>
+      <label class="muted" for="key">Access key</label>
+      <input id="key" type="password" placeholder="only if your portal requires one" autocomplete="off">
+    </div>
+  </header>
+
+  <section>
+    <h2>Account</h2>
+    <div class="stats" id="stats"></div>
+    <p id="acctmsg" class="muted" style="margin:10px 0 0"></p>
+    <div class="row" style="margin-top:10px" id="paperctl" hidden>
+      <button id="psync">Check working orders</button><button id="preset" class="danger">Reset paper account</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Order ticket</h2>
+    <div class="grid">
+      <label>Symbol<input id="t-symbol" value="SPY" autocomplete="off"></label>
+      <label>Quantity<input id="t-qty" type="number" value="1" min="1"></label>
+      <label>Action<select id="t-action"><option>Buy to Open</option><option>Sell to Close</option><option>Sell to Open</option><option>Buy to Close</option></select></label>
+      <label>Type<select id="t-type"><option>Market</option><option>Limit</option><option>Stop</option><option>Stop Limit</option></select></label>
+      <label>Limit price<input id="t-price" type="number" step="0.01" placeholder="Limit / Stop Limit"></label>
+      <label>Stop price<input id="t-stop" type="number" step="0.01" placeholder="Stop / Stop Limit"></label>
+      <label>Time in force<select id="t-tif"><option>Day</option><option>GTC</option></select></label>
+    </div>
+    <details><summary>Advanced: JSON ticket (option spreads, up to 4 legs)</summary>
+      <textarea id="t-json" spellcheck="false" placeholder='{"legs":[{"symbol":"SPY   261218C00600000","action":"Buy to Open"}],"quantity":1,"price":2.50,"price_effect":"Debit"}'></textarea>
+    </details>
+    <div class="row" style="margin-top:10px">
+      <button id="bpreview">Preview</button><button id="bplace" class="primary">Place order</button>
+    </div>
+    <pre id="out" hidden></pre>
+  </section>
+
+  <section class="wide">
+    <h2>Orders</h2>
+    <div class="scroll"><table id="orders"><thead><tr><th>ID</th><th>Status</th><th>Legs</th><th>Type</th><th class="num">Price</th><th>Fills</th><th></th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section class="wide">
+    <h2>Positions</h2>
+    <div class="scroll"><table id="positions"><thead><tr><th>Symbol</th><th>Type</th><th class="num">Qty</th><th class="num">Avg</th><th class="num">Mark</th><th class="num">P/L</th></tr></thead><tbody></tbody></table></div>
+  </section>
+</main>
+<script>
+"use strict";
+const BASE = location.pathname.replace(/\/ui\/?$/, "");
+const AUTH_HEADER = new URLSearchParams(location.search).get("auth_header") || "X-API-Key";
+const $ = (id) => document.getElementById(id);
+const money = (v) => v == null ? "–" : Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+let MODE = "paper";
+
+try { $("key").value = sessionStorage.getItem("tc-key") || ""; } catch (e) {}
+$("key").addEventListener("change", () => { try { sessionStorage.setItem("tc-key", $("key").value); } catch (e) {} });
+
+async function api(path, opts = {}) {
+  const headers = {"Content-Type": "application/json", "X-Order-Source": "ui"};
+  if ($("key").value) headers[AUTH_HEADER] = $("key").value;
+  const r = await fetch(BASE + path, {...opts, headers});
+  const body = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (!r.ok) { const e = new Error(body.error || `HTTP ${r.status}`); e.body = body; throw e; }
+  return body;
+}
+function cell(tr, text, cls) { const td = tr.insertCell(); td.textContent = text; if (cls) td.className = cls; return td; }
+function show(obj, cls) { const o = $("out"); o.hidden = false; o.className = cls || ""; o.textContent = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2); }
+
+function ticket() {
+  const raw = $("t-json").value.trim();
+  if (raw) return JSON.parse(raw);
+  const t = {symbol: $("t-symbol").value.trim().toUpperCase(), quantity: +$("t-qty").value, action: $("t-action").value,
+             order_type: $("t-type").value, time_in_force: $("t-tif").value};
+  if ($("t-price").value) t.price = +$("t-price").value;
+  if ($("t-stop").value) t.stop_price = +$("t-stop").value;
+  return t;
+}
+
+async function loadStatus() {
+  const s = await api("/status");
+  MODE = s.mode;
+  const badge = $("mode"); badge.textContent = s.mode.replace("_", " "); badge.className = `badge m-${s.mode}`;
+  $("env").textContent = s.mode === "paper" ? "simulated fills" : `${s.env} · ${s.auth || "no credentials"}`;
+  $("paperctl").hidden = s.mode !== "paper";
+  const sel = $("modesel");
+  sel.hidden = !s.allow_mode_switch; sel.replaceChildren();
+  for (const [m, problems] of Object.entries(s.modes)) {
+    const o = new Option(m.replace("_", " ") + (problems.length ? " (unavailable)" : ""), m);
+    o.disabled = problems.length > 0; o.title = problems.join("; "); sel.add(o);
+  }
+  sel.value = s.mode;
+  const a = s.account || {};
+  const stats = [["Net liq", a.net_liq], ["Cash", a.cash], ["Buying power", a.buying_power]];
+  if (a.realized_pnl != null) stats.push(["Realized P/L", a.realized_pnl], ["Commissions", a.commissions]);
+  $("stats").replaceChildren(...stats.map(([k, v]) => { const d = document.createElement("div"); d.className = "stat";
+    const b = document.createElement("b"); b.textContent = money(v); const sp = document.createElement("span"); sp.textContent = k; d.append(b, sp); return d; }));
+  $("acctmsg").textContent = s.error ? s.error : (a.account ? `Account ${a.account}` : "");
+  $("acctmsg").className = s.error ? "bad" : "muted";
+  $("bplace").textContent = s.mode === "live" ? "Place LIVE order" : (s.mode === "dry_run" ? "Validate (dry run)" : "Place paper order");
+}
+
+async function loadOrders() {
+  const {orders} = await api("/orders");
+  const tbody = $("orders").tBodies[0]; tbody.replaceChildren();
+  for (const o of orders) {
+    const tr = tbody.insertRow();
+    cell(tr, o.id); cell(tr, o.status, o.status === "Filled" ? "ok" : (o.status === "Rejected" ? "bad" : ""));
+    if (o.reject_reason) tr.cells[1].title = o.reject_reason;
+    cell(tr, o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`).join(" / "));
+    cell(tr, o.order_type); cell(tr, o.price != null ? `${money(o.price)} ${o.price_effect || ""}` : (o.stop_trigger ? `stop ${money(o.stop_trigger)}` : "mkt"), "num");
+    cell(tr, o.legs.flatMap((l) => l.fills.map((f) => `${f.quantity}@${money(f.price)}`)).join(", ") || "–", "muted");
+    const td = tr.insertCell();
+    if (o.cancellable) { const b = document.createElement("button"); b.textContent = "Cancel"; b.className = "danger";
+      b.onclick = async () => { try { await api(`/orders/${o.id}`, {method: "DELETE"}); refresh(); } catch (e) { show(e.message, "bad"); } }; td.append(b); }
+  }
+  if (!orders.length) { const td = tbody.insertRow().insertCell(); td.colSpan = 7; td.textContent = "No orders."; td.className = "muted"; }
+}
+
+async function loadPositions() {
+  const {positions} = await api("/positions");
+  const tbody = $("positions").tBodies[0]; tbody.replaceChildren();
+  for (const p of positions) {
+    const tr = tbody.insertRow();
+    const pl = p.mark != null && p.avg_price != null ? (p.mark - p.avg_price) * p.quantity * (p.multiplier || 1) : null;
+    cell(tr, p.symbol); cell(tr, p.instrument_type || "", "muted"); cell(tr, p.quantity, "num");
+    cell(tr, money(p.avg_price), "num"); cell(tr, money(p.mark), "num"); cell(tr, money(pl), "num " + (pl > 0 ? "ok" : pl < 0 ? "bad" : ""));
+  }
+  if (!positions.length) { const td = tbody.insertRow().insertCell(); td.colSpan = 6; td.textContent = "No positions."; td.className = "muted"; }
+}
+
+async function refresh() {
+  try { await loadStatus(); await Promise.all([loadOrders(), loadPositions()]); }
+  catch (e) { $("acctmsg").textContent = e.message; $("acctmsg").className = "bad"; }
+}
+
+$("bpreview").onclick = async () => { try { show(await api("/orders/preview", {method: "POST", body: JSON.stringify(ticket())})); } catch (e) { show(e.message, "bad"); } };
+$("bplace").onclick = async () => {
+  let t; try { t = ticket(); } catch (e) { return show(`Invalid JSON ticket: ${e.message}`, "bad"); }
+  const what = t.legs ? `${t.legs.length}-leg option order` : `${t.action} ${t.quantity} ${t.symbol} ${t.order_type}`;
+  if (!confirm(`${MODE === "live" ? "LIVE ORDER - real money.\n\n" : ""}${what}\n\nMode: ${MODE}. Continue?`)) return;
+  try { show(await api("/orders", {method: "POST", body: JSON.stringify({...t, confirm: true})}), "ok"); }
+  catch (e) { show(e.message, "bad"); }
+  refresh();
+};
+$("modesel").onchange = async (ev) => {
+  const mode = ev.target.value, body = {mode};
+  if (mode === "live") { if (prompt('Type LIVE to switch to live trading with real money') !== "LIVE") return refresh(); body.confirm = "LIVE"; }
+  try { await api("/mode", {method: "PUT", body: JSON.stringify(body)}); } catch (e) { show(e.message, "bad"); }
+  refresh();
+};
+$("psync").onclick = async () => { try { show(await api("/paper/sync", {method: "POST"})); } catch (e) { show(e.message, "bad"); } refresh(); };
+$("preset").onclick = async () => { if (!confirm("Reset the paper account to its starting cash?")) return;
+  try { await api("/paper/reset", {method: "POST"}); } catch (e) { show(e.message, "bad"); } refresh(); };
+setInterval(refresh, 10000);
+refresh();
+</script>
+</body>
+</html>

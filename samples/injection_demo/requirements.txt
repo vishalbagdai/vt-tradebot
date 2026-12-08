@@ -1,0 +1,7 @@
+# The two components, installed from this repository (editable), plus what this sample itself uses.
+#   python -m venv .venv && .venv\Scripts\activate    (Windows)   |   source .venv/bin/activate   (Linux / macOS)
+#   pip install -r requirements.txt
+-e ../../packages/market_feeds[yaml]
+-e ../../packages/tasty_connect
+PyYAML>=6.0
+flask>=3.0     # only for sample_portal.flask_host

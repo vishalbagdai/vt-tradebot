@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Strategy Builder{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/builder.css') }}">
+{% endblock %}
+{% block content %}
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Strategy Builder</h1>
+      <div class="stamp" id="stamp">Loading…</div>
+    </div>
+    <div class="head-tools">
+      <button class="icon-btn" id="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
+    </div>
+  </header>
+
+  <div id="banners"></div>
+
+  <section class="tiles" aria-label="Status">
+    <div class="tile">
+      <div class="label">Auto trading</div>
+      <div class="value" style="font-size:16px;margin-top:6px">
+        <label class="switch"><input type="checkbox" id="auto-toggle"><span class="track"></span><span id="auto-label">Off</span></label>
+      </div>
+      <div class="sub" id="auto-sub"></div>
+    </div>
+    <div class="tile">
+      <div class="label">Paper trading</div>
+      <div class="value" style="font-size:16px;margin-top:6px">
+        <label class="switch"><input type="checkbox" id="paper-toggle"><span class="track"></span><span id="paper-label">On</span></label>
+      </div>
+      <div class="sub" id="paper-sub"></div>
+    </div>
+    <div class="tile"><div class="label">Strategy</div><div class="value" id="t-strategy" style="font-size:16px">–</div><div class="sub" id="t-strategy-sub"></div></div>
+    <div class="tile"><div class="label">Market</div><div class="value" id="t-market">–</div><div class="sub" id="t-market-sub"></div></div>
+    <div class="tile"><div class="label">Today's P&amp;L (realized + open)</div><div class="value num" id="t-today">–</div><div class="sub" id="t-today-sub"></div></div>
+    <div class="tile"><div class="label">Track record</div><div class="value num" id="t-record">–</div><div class="sub" id="t-record-sub"></div></div>
+  </section>
+
+  <div class="grid">
+    <section class="card full" aria-labelledby="tick-h">
+      <h2 id="tick-h">Tickers</h2>
+      <div class="desc">Untick to exclude a ticker without removing it; × removes it. Only ticked tickers are traded.</div>
+      <div class="chips" id="chips"></div>
+      <form class="row-form" id="ticker-form" autocomplete="off">
+        <input class="ticker-input" id="ticker-input" placeholder="Add ticker, e.g. IWM" aria-label="Add ticker" maxlength="40">
+        <button class="btn" type="submit" id="ticker-add">Add</button>
+        <span class="msg" id="ticker-msg" role="status"></span>
+      </form>
+    </section>
+
+    <section class="card full" aria-labelledby="lim-h">
+      <h2 id="lim-h">Daily locks</h2>
+      <div class="desc">When a lock is hit, everything is closed and trading stops until the next session. Change them in Settings → Risk controls.</div>
+      <div id="limits"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="pos-h">
+      <div class="card-head">
+        <div><h2 id="pos-h">Open positions</h2><div class="desc">Stops and targets checked on live prices; exit rules and adds on each closed candle.</div></div>
+        <div class="actions"><button class="btn danger" id="close-btn" type="button">Close all now</button></div>
+      </div>
+      <div id="positions"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="scan-h">
+      <div class="card-head">
+        <div><h2 id="scan-h">Entry checklist</h2><div class="desc">Every check and every enabled entry rule must pass on a closed candle.</div></div>
+        <div class="actions">
+          <button class="btn" id="preview-btn" type="button">Preview scan</button>
+          <button class="btn primary" id="trade-btn" type="button">Scan &amp; trade now</button>
+        </div>
+      </div>
+      <div id="scan"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="bt-h">
+      <div class="card-head">
+        <div><h2 id="bt-h">Backtest</h2><div class="desc">The current strategy on Yahoo history (fills at candle closes, stops and targets at their price, no commissions).</div></div>
+        <form class="row-form" id="bt-form">
+          <select id="bt-symbol" aria-label="Ticker"></select>
+          <label class="unit"><input type="number" id="bt-days" min="1" max="3650" value="5" aria-label="Days"> days</label>
+          <button class="btn primary" type="submit" id="bt-btn">Run backtest</button>
+        </form>
+      </div>
+      <div id="backtest"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="set-h">
+      <div class="card-head">
+        <div><h2 id="set-h">Settings</h2><div class="desc" id="set-desc">Every number, indicator and rule. Choosing a strategy type loads its preset; dimmed values belong to a rule that is off.</div></div>
+      </div>
+      <form id="settings-form" autocomplete="off" novalidate>
+        <div class="groups" id="groups"></div>
+        <div class="settings-foot">
+          <button class="btn primary" type="submit" id="save-btn">Save settings</button>
+          <button class="btn" type="button" id="revert-btn">Discard edits</button>
+          <button class="btn" type="button" id="reset-btn">Reset to defaults</button>
+          <span class="msg" id="settings-msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card full" aria-labelledby="json-h">
+      <div class="card-head">
+        <div><h2 id="json-h">Strategy JSON</h2><div class="desc">The complete mechanical strategy the engine executes, rebuilt from the settings above.</div></div>
+        <div class="actions">
+          <button class="btn" id="copy-btn" type="button">Copy</button>
+          <button class="btn" id="download-btn" type="button">Download</button>
+        </div>
+      </div>
+      <pre class="json num" id="json"></pre>
+    </section>
+
+    <section class="card full" aria-labelledby="hist-h">
+      <h2 id="hist-h">Trade history</h2>
+      <div class="desc">Closed positions, newest first.</div>
+      <div class="table-wrap" id="history"></div>
+    </section>
+
+    <section class="card full" aria-labelledby="log-h">
+      <h2 id="log-h">Event log</h2>
+      <div class="desc">Entries, adds, exits, locks, setting changes and errors. Important ones also go to Slack.</div>
+      <div class="log" id="events"></div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/builder.js') }}"></script>
+{% endblock %}

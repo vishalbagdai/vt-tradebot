@@ -1,0 +1,113 @@
+# EMA Pullback Short (app/services/framework/strategy/ema_pullback_short.py)
+# Bearish structure: price < EMA28 < EMA50 < EMA200. Pullback to EMA28/50, bearish rejection candle,
+# sell stop below its low, stop above the pullback high, target = risk_reward x risk, optional trailed runner.
+
+name: ema_pullback_short
+class: ema_pullback_short
+# mode: paper               # optional: overrides framework.mode for this strategy
+broker: tastytrade          # used in live mode only
+data_provider: yahoo
+symbols: [SPY]
+timeframe: 5m
+warmup_bars: 400
+capital: 25000              # this strategy's allocation (independent sizing / risk); omit = whole account
+
+# Quick on/off switches (mapped onto the blocks below)
+enable_vwap_filter: true
+enable_volume_filter: false
+enable_adx_filter: false
+use_trailing_stop: true
+
+params:
+  pullback_lookback: 5              # bars back that may contain the touch of the EMAs
+  pullback_to: [ema_fast, ema_medium]
+  invalidate_above: ema_slow        # a pullback reaching the slow EMA breaks the structure
+  touch_tolerance_atr: 0.10         # "touch" = high within 0.1 ATR of the EMA
+  rejection_min_upper_wick_pct: 40  # upper wick >= 40% of the candle range...
+  rejection_max_close_location_pct: 40  # ...and close in the lower 40% of the range
+  allow_engulfing: true             # a bearish engulfing candle also counts as rejection
+  entry_offset_ticks: 1             # sell stop 1 tick below the rejection candle's low
+  stop_offset_ticks: 1              # stop 1 tick above the pullback high
+  min_risk_atr: 0.2                 # skip setups with a stop closer than 0.2 ATR...
+  max_risk_atr: 4.0                 # ...or wider than 4 ATR
+
+indicators:
+  ema: {enabled: true, lengths: {fast: 28, medium: 50, slow: 200}}
+  atr: {enabled: true, length: 14}
+  vwap: {enabled: true}
+  adx: {enabled: false, length: 14}
+  volume: {enabled: false, average_length: 20}
+  rsi: {enabled: false, length: 14}
+  macd: {enabled: false, fast: 12, slow: 26, signal: 9}
+  bollinger: {enabled: false, length: 20, std: 2.0}
+
+filters:
+  adx: {min: 20}
+  volume: {min_ratio: 1.2}
+  session: {enabled: true, start: "09:45", end: "15:30"}
+  regime: {enabled: false, ema: ema_slow, slope_bars: 10, min_atr_pct: 0.05, max_atr_pct: 2.0}
+
+entries:
+  allow_long: false
+  allow_short: true
+  order_types: {market: true, limit: false, stop: true, stop_limit: true}
+  fallback_type: market             # used when the strategy's preferred type is switched off
+  stop_limit_offset_ticks: 3
+  expire_after_bars: 3              # cancel an unfilled entry after 3 bars
+  max_entries_per_day: 3
+  cooldown_bars: 2
+
+exits:
+  stop_loss: {enabled: true, method: signal}          # above the pullback high (from the signal)
+  take_profit: {enabled: true, method: risk_reward, risk_reward: 2.0}
+  runner: {enabled: true, portion_pct: 50, move_stop_to_breakeven: true}
+  trailing_stop:
+    method: ema                     # ema | atr | swing | percent
+    ema: ema_fast                   # trail with EMA28
+    atr_mult: 2.0
+    swing_lookback: 5
+    activate_after_r: 0             # trail as soon as the runner exists
+    runner_only: true
+  atr_stop: {enabled: false, atr_mult: 3.0}
+  ema_stop: {enabled: false, ema: ema_medium}
+  time_stop: {enabled: false, bars: 60}
+  session_close: {enabled: true, time: "15:55"}
+  daily_max_loss: {enabled: true, pct: 2.0}
+
+risk:
+  sizing: percent_risk              # fixed_qty | fixed_dollar_risk | percent_risk | kelly | atr | volatility
+  risk_per_trade_pct: 1.0
+  fixed_qty: 100
+  fixed_dollar_risk: 250
+  kelly: {win_rate: 0.45, payoff_ratio: 2.0, fraction: 0.5, max_pct: 2.0, use_history: false, min_history: 30}
+  atr: {risk_dollars: 250, atr_mult: 1.0}
+  volatility: {target_pct: 1.0, lookback: 20}
+  max_qty: 2000
+  max_position_value_pct: 100
+  max_open_positions: 1
+  max_risk_exposure_pct: 3
+  max_daily_loss_pct: 3
+
+costs:                              # backtests and paper fills
+  tick_size: 0.01
+  commission_per_share: 0.0
+  commission_per_order: 0.0
+  slippage_ticks: 1
+  spread_ticks: 1
+  partial_fills: {enabled: false, max_volume_pct: 10}
+  market_fill: next_open
+  intrabar_priority: stop_first
+
+backtest:
+  provider: yahoo
+  days: 59                          # Yahoo serves 5m bars for about 60 days
+
+optimization:
+  method: grid
+  objective: sharpe
+  min_trades: 8
+  parameters:
+    ema_fast: {start: 20, end: 34, step: 2}
+    exits.take_profit.risk_reward: {values: [1.5, 2.0, 3.0]}
+  constraints: ["ema_fast < 50"]
+  walk_forward: {splits: 4, train_ratio: 0.7, anchored: false, search: grid}
