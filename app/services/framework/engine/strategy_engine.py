@@ -14,8 +14,9 @@ from __future__ import annotations
 import time
 from collections import deque
 
+from app.services.framework.core.config import config_hash
 from app.services.framework.core.logging import get_logger
-from app.services.framework.core.models import Check, Intent, Order, OrderStatus, OrderType, Side, Signal
+from app.services.framework.core.models import Check, Intent, Order, OrderStatus, OrderType, Side, Signal, new_id
 from app.services.framework.core.timeframes import ET, seconds, session_of, to_local
 from app.services.framework.engine import exits
 from app.services.framework.engine.orders import DuplicateOrder, OrderEngine
@@ -28,6 +29,8 @@ class StrategyEngine:
     def __init__(self, cfg: dict, *, broker, portfolio, book, account_cfg: dict, safety_cfg: dict, guard=None,
                  store=None, notifier=None, breaker=None, clock=time.time, tz=ET, strategy=None):
         self.cfg, self.name = cfg, cfg["name"]
+        self.config_version = config_hash(cfg)
+        self.account_id = cfg.get("account_id") or "configured"
         self.mode = cfg["mode"]
         self.live = self.mode == "live"
         self.broker, self.portfolio, self.book = broker, portfolio, book
@@ -97,7 +100,7 @@ class StrategyEngine:
         if self.store:
             self.store.save_fill(fill)
         before = self.position(fill.symbol)
-        meta = {"reason": order.reason, "stop_loss": order.meta.get("stop_loss"),
+        meta = {**order.meta, "reason": order.reason, "stop_loss": order.meta.get("stop_loss"),
                 "take_profit": order.meta.get("take_profit")}
         trade = self.book.apply_fill(fill, meta, order.position_side)
         pos = self.position(fill.symbol)
@@ -172,6 +175,7 @@ class StrategyEngine:
         if new_stop is not None:
             self.log.event("risk", f"trailing stop {symbol} {pos.stop} -> {new_stop:.4f}", strategy=self.name)
             pos.stop = new_stop
+        self._strategy_stop(symbol, pos, bars, ind, i)
         reason = exits.close_exit_reason(self.cfg, pos, bars, ind, i, self.cfg["timeframe"], self.tz)
         if reason is None:
             ctx = BarContext(symbol, bars, ind, i, pos, self.strategy.params, self.tz, self.tick)
@@ -186,6 +190,30 @@ class StrategyEngine:
                                fill_price=bar["c"] if at_close else None)
         elif self.store:
             self.store.save_position(pos)
+
+    def _strategy_stop(self, symbol, pos, bars, ind, i) -> None:
+        """Strategy.update_stop: merge its state into the position and tighten (never loosen) the stop."""
+        ctx = BarContext(symbol, bars, ind, i, pos, self.strategy.params, self.tz, self.tick)
+        try:
+            upd = self.strategy.update_stop(ctx, PositionView(pos))
+        except Exception as exc:
+            self._error(f"update_stop error on {symbol}: {type(exc).__name__}: {exc}")
+            return
+        if upd is None:
+            return
+        if upd.meta:
+            pos.meta.update(upd.meta)
+        if upd.stop is None:
+            return
+        proposed = self.to_tick(upd.stop)
+        new = exits._tighter(pos.side, pos.stop, proposed)
+        if new == pos.stop:
+            self.log.event("risk", f"stop {symbol} kept at {pos.stop}: {upd.reason} level {proposed} is not tighter",
+                           level="debug", strategy=self.name)
+            return
+        self.log.event("risk", f"stop {symbol} {pos.stop} -> {new:.4f} ({upd.reason})", strategy=self.name,
+                       old_stop=pos.stop, new_stop=new, reason=upd.reason)
+        pos.stop, pos.trail_active = new, True
 
     def _daily_loss_check(self, ts: float) -> None:
         day = self._day(ts)
@@ -249,7 +277,9 @@ class StrategyEngine:
         otype, limit, trigger, note = self._resolve_entry(sig, bar["c"])
         limit, trigger = self.to_tick(limit), self.to_tick(trigger)
         rules.append(Check("Entry order type", otype is not None, note or (otype.value if otype else "")))
-        decision = {"ts": bar["t"], "symbol": symbol, "side": sig.side.value, "reason": sig.reason}
+        decision = {"ts": bar["t"], "symbol": symbol, "side": sig.side.value, "reason": sig.reason,
+                    "signal_id": sig.id, "strategy_id": self.name, "config_version": self.config_version,
+                    "account_id": self.account_id}
         if otype is None:
             return self._reject(sig, rules, decision)
         ref = trigger if otype in (OrderType.STOP, OrderType.STOP_LIMIT) else (limit or bar["c"])
@@ -262,14 +292,21 @@ class StrategyEngine:
         rules += self.risk.check_entry(symbol, sig.side, qty, ref, stop, bar["c"], capital, live=self.live)
         if not all(c.ok for c in rules):
             return self._reject(sig, rules, decision)
+        if not self.cfg.get("auto_execute", True):
+            self._record_signal(decision, sig, rules, "signal only: automatic execution disabled")
+            return None
+        position_id = new_id("pos")
         order = Order(strategy=self.name, symbol=symbol, side=sig.side.entry_action, qty=qty, type=otype,
                       intent=Intent.ENTRY, limit_price=limit, stop_price=trigger,
                       client_id=f"{self.name}|{symbol}|entry|{int(bar['t'])}", reason=sig.reason,
-                      position_side=sig.side,
+                      position_side=sig.side, tif=sig.tif or "day",
                       expire_after_bars=None if otype is OrderType.MARKET else
                       (sig.expire_after_bars or int(ent["expire_after_bars"]) or None),
                       meta={"signal_stop": sig.stop_loss, "signal_target": sig.take_profit, "atr": atr,
-                            "bar_ts": bar["t"], "stop_loss": stop, "take_profit": target, **sig.meta})
+                            "bar_ts": bar["t"], "stop_loss": stop, "take_profit": target,
+                            "strategy_id": self.name, "config_version": self.config_version,
+                            "account_id": self.account_id, "signal_id": sig.id,
+                            "position_id": position_id, **sig.meta})
         self._record_signal(decision, sig, rules, f"{otype.value} {order.side.value} {qty}")
         try:
             self.orders.submit(order)
@@ -286,7 +323,8 @@ class StrategyEngine:
         return None
 
     def _record_signal(self, decision, sig, rules, outcome):
-        decision = {**decision, "outcome": outcome, "checks": [c.to_dict() for c in list(sig.checks) + rules]}
+        decision = {**decision, "signal_id": sig.id, "outcome": outcome,
+                    "checks": [c.to_dict() for c in list(sig.checks) + rules]}
         self.signals.appendleft(decision)
         if sig.symbol in self.last_checks:
             self.last_checks[sig.symbol]["decision"] = outcome
@@ -309,7 +347,9 @@ class StrategyEngine:
         code = reason.split(" ")[0].lower()
         order = Order(strategy=self.name, symbol=symbol, side=pos.side.exit_action, qty=qty, type=OrderType.MARKET,
                       intent=Intent.EXIT, client_id=f"{self.name}|{symbol}|exit|{code}|{int(ts)}|{pos.qty}",
-                      reason=reason, position_side=pos.side)
+                      reason=reason, position_side=pos.side,
+                      meta={**pos.meta, "strategy_id": self.name, "config_version": self.config_version,
+                            "account_id": self.account_id, "position_id": pos.id})
         if fill_price is not None and self.broker.simulated:
             order.status = OrderStatus.WORKING
             order.created_ts = ts
@@ -387,4 +427,11 @@ class StrategyEngine:
                 "open_orders": [o.to_dict() for o in self.orders.working()],
                 "last_checks": {s: {**c, "time": to_local(c["ts"], self.tz).strftime("%m-%d %H:%M")}
                                 for s, c in self.last_checks.items()},
-                "signals": list(self.signals)[:30], "trades": [t.to_dict() for t in self.trades[-50:]][::-1]}
+                "signals": list(self.signals)[:30], "trades": [t.to_dict() for t in self.trades[-50:]][::-1],
+                "strategy_state": self._strategy_report()}
+
+    def _strategy_report(self) -> dict:
+        try:
+            return self.strategy.report() or {}
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}

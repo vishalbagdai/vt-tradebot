@@ -62,6 +62,22 @@
     <div id="signals" class="signals"></div>
   </section>
 
+  <section aria-labelledby="h-details" id="details-section" hidden>
+    <h2 id="h-details">Strategy details</h2>
+    <div id="details"></div>
+  </section>
+
+  <section aria-labelledby="h-settings" class="panel" id="settings-section" hidden>
+    <h2 id="h-settings">Strategy settings</h2>
+    <div class="form">
+      <label>Strategy <select id="set-name"></select></label>
+      <button class="button" id="set-load" type="button">Load</button>
+      <button class="button primary" id="set-save" type="button" disabled>Save and reload</button>
+    </div>
+    <p class="sub" id="set-file"></p>
+    <form id="set-form" class="settings-form" novalidate></form>
+  </section>
+
   <section aria-labelledby="h-equity">
     <h2 id="h-equity">Session equity</h2>
     <div class="chart" id="equity"></div>

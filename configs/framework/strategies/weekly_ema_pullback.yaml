@@ -1,0 +1,47 @@
+name: weekly_ema_pullback
+class: weekly_ema_pullback
+enabled: true
+auto_execute: false
+account_id: configured
+broker: tastytrade
+data_provider: yahoo
+symbols: [SPY]
+timeframe: 1w
+warmup_bars: 30
+capital: 25000
+
+params:
+  fast: ema_fast
+  slow: ema_slow
+
+indicators:
+  ema: {enabled: true, lengths: {fast: 10, slow: 20}}
+  atr: {enabled: true, length: 14}
+
+filters:
+  session: {enabled: false}
+
+entries:
+  allow_long: true
+  allow_short: true
+  order_types: {market: true, limit: false, stop: false, stop_limit: false}
+
+exits:
+  stop_loss: {enabled: true, method: percent, percent: 10}
+  take_profit: {enabled: true, method: percent, percent: 5}
+  session_close: {enabled: false}
+
+risk:
+  sizing: percent_risk
+  risk_per_trade_pct: 1
+  max_open_positions: 1
+  max_risk_exposure_pct: 3
+
+costs:
+  tick_size: 0.01
+  slippage_ticks: 1
+  spread_ticks: 1
+
+backtest:
+  provider: yahoo
+  days: 3650

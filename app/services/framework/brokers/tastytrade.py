@@ -120,6 +120,10 @@ class TastytradeBroker(Broker):
             self._emit(order)
         return True
 
+    def adopt(self, order: Order) -> None:
+        if order.broker_order_id and order.status.is_open:
+            self.working[order.id] = order
+
     def sync(self) -> None:
         for order in list(self.working.values()):
             self.sync_order(order)

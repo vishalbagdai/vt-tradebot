@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from tests.framework_helpers import bar, downtrend, pullback_cfg, pullback_setup, random_walk
@@ -117,11 +118,12 @@ class ConfigTests(unittest.TestCase):
 
 class TimeframeTests(unittest.TestCase):
     def test_seconds(self):
-        self.assertEqual([tfm.seconds(x) for x in ("tick", "5s", "1m", "4h", "1d")], [0, 5, 60, 14400, 86400])
-        for bad in ("1w", "m", "0m", "abc"):
+        self.assertEqual([tfm.seconds(x) for x in ("tick", "5s", "1m", "4h", "1d", "1w")],
+                         [0, 5, 60, 14400, 86400, 604800])
+        for bad in ("2w", "m", "0m", "abc"):
             with self.assertRaises(ValueError):
                 tfm.seconds(bad)
-        self.assertTrue(tfm.is_intraday("1h") and not tfm.is_intraday("1d"))
+        self.assertTrue(tfm.is_intraday("1h") and not tfm.is_intraday("1d") and not tfm.is_intraday("1w"))
 
     def test_ticks_to_bars_and_resample(self):
         t0 = 1_790_000_000 - (1_790_000_000 % 60)
@@ -137,6 +139,16 @@ class TimeframeTests(unittest.TestCase):
         self.assertEqual((five[0]["h"], five[0]["l"], five[0]["c"], five[0]["v"]), (12.0, 9.0, 11.0, 9.0))
         day = tfm.resample(bars, "1d")
         self.assertEqual(tfm.to_local(day[0]["t"]).hour, 0)
+
+    def test_weekly_buckets_begin_on_monday(self):
+        monday = datetime(2026, 9, 14, tzinfo=tfm.ET).timestamp()
+        daily = [bar(0, 10, 12, 9, 11, start=monday, step=86400),
+                 bar(4, 11, 13, 10, 12, start=monday, step=86400),
+                 bar(7, 12, 14, 11, 13, start=monday, step=86400)]
+        weekly = tfm.resample(daily, "1w")
+        self.assertEqual([b["t"] for b in weekly], [monday, monday + 7 * 86400])
+        self.assertEqual((weekly[0]["o"], weekly[0]["h"], weekly[0]["l"], weekly[0]["c"]),
+                         (10.0, 13.0, 9.0, 12.0))
 
     def test_windows(self):
         ts = bar(0, 1, 1, 1, 1)["t"] + 10 * 3600  # 10:00 ET

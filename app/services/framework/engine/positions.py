@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from app.services.framework.core.models import Fill, Intent, Side, Trade
+from app.services.framework.core.models import Fill, Intent, Side, Trade, new_id
 
 
 @dataclass
@@ -33,6 +33,7 @@ class Position:
     trail_active: bool = False
     last_bar_ts: float | None = None
     meta: dict = field(default_factory=dict)
+    id: str = field(default_factory=lambda: new_id("pos"))
 
     @property
     def sign(self) -> int:
@@ -102,7 +103,8 @@ class PositionBook:
                            entry_reason=meta.get("reason", ""), stop=meta.get("stop_loss"),
                            target=meta.get("take_profit"), initial_stop=meta.get("stop_loss"),
                            commission=fill.commission, max_qty=fill.qty, best_price=fill.price,
-                           worst_price=fill.price, last_bar_ts=fill.ts)
+                           worst_price=fill.price, last_bar_ts=fill.ts,
+                           meta=dict(meta), id=meta.get("position_id") or new_id("pos"))
             if pos.stop is not None:
                 pos.risk_per_unit = abs(fill.price - pos.stop) or None
             self.positions[key] = pos
@@ -134,4 +136,4 @@ class PositionBook:
                      exit_price=round(exit_price, 6), pnl=round(pnl, 6), commission=round(pos.commission, 6),
                      r_multiple=round(r, 4) if r is not None else None, bars_held=pos.bars_held,
                      exit_reason=meta.get("reason", ""), entry_reason=pos.entry_reason, mae=round(min(mae, 0.0), 6),
-                     mfe=round(max(mfe, 0.0), 6))
+                     mfe=round(max(mfe, 0.0), 6), position_id=pos.id)

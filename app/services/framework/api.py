@@ -4,6 +4,10 @@
     GET  /api/framework/config           the loaded configuration (secrets redacted) and the config file text
     POST /api/framework/start            {"name": optional}            start one / every enabled paper-live strategy
     POST /api/framework/stop             {"name": optional}
+    POST /api/framework/auto-execute     {"name": ..., "enabled": bool} toggle one strategy's order submission
+    GET  /api/framework/strategy-settings/<name>   editable fields (schema) and current values of one strategy
+    POST /api/framework/strategy-settings {"name", "values": {path: value}, "confirm_live": bool}
+                                         validate, rewrite the strategy's YAML (old one -> .bak) and reload
     POST /api/framework/reload           re-read the config files (strategies must be stopped)
     POST /api/framework/emergency-stop   {"confirm": true, "reason": "..."}   block everything, flatten
     POST /api/framework/emergency-clear  {"confirm": true}
@@ -79,6 +83,9 @@ class FrameworkApi:
             return self._guard(self.state)
         if path == "/api/framework/config":
             return self._guard(self.config)
+        prefix = "/api/framework/strategy-settings/"
+        if path.startswith(prefix) and len(path) > len(prefix):
+            return self._guard(lambda: self.manager.strategy_settings(path[len(prefix):]))
         return 404, {"error": "not found"}
 
     def post(self, path: str, body: dict):
@@ -90,6 +97,17 @@ class FrameworkApi:
             return self._guard(lambda: m.start(name))
         if path == "/api/framework/stop":
             return self._guard(lambda: m.stop(name))
+        if path == "/api/framework/auto-execute":
+            enabled = body.get("enabled")
+            if not name or not isinstance(enabled, bool):
+                return 400, {"error": "name and boolean enabled are required"}
+            return self._guard(lambda: m.set_auto_execute(name, enabled))
+        if path == "/api/framework/strategy-settings":
+            values = body.get("values")
+            if not name or not isinstance(values, dict):
+                return 400, {"error": "name and a values object are required"}
+            return self._guard(lambda: m.save_strategy_settings(name, values,
+                                                                 confirm_live=body.get("confirm_live") is True))
         if path == "/api/framework/reload":
             return self._guard(lambda: {"strategies": [s["name"] for s in m.reload()["strategies"]],
                                         "error": m.load_error})

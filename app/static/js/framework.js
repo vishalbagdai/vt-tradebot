@@ -122,17 +122,23 @@
       const btn = el("button", { class: "button small", type: "button", text: st.running ? "Stop" : "Start" });
       btn.disabled = st.mode === "backtest";
       btn.addEventListener("click", () => act(st.running ? "/api/framework/stop" : "/api/framework/start", { name: st.name }, `${st.running ? "Stopping" : "Starting"} ${st.name}…`));
+      const auto = el("button", { class: "button small", type: "button",
+        text: st.auto_execute ? "Auto orders: on" : "Auto orders: off" });
+      auto.disabled = st.mode === "backtest";
+      auto.title = "Toggle order submission for this strategy; monitoring and signal generation continue.";
+      auto.addEventListener("click", () => act("/api/framework/auto-execute",
+        { name: st.name, enabled: !st.auto_execute }, `Updating automatic execution for ${st.name}…`));
       const decision = Object.values(e.last_checks || {}).map((c) => c.decision).filter(Boolean)[0] || "–";
       return el("tr", {},
         el("td", {}, el("strong", { text: st.name }), el("div", { class: "muted", text: st.class })),
         el("td", {}, el("span", { class: `pill ${st.mode}`, text: st.mode })),
-        td(`${st.symbols.join(", ")} · ${st.timeframe}`),
+        td(`${st.symbols.join(", ")} · ${st.timeframe} · acct ${st.account_id}`),
         statusCell,
         td(e.capital != null ? money(e.capital) : "–", "num"),
         el("td", { class: `num ${tone(e.day_pnl)}`, text: e.day_pnl != null ? money(e.day_pnl, true) : "–" }),
         td(`${st.risk.sizing} ${st.risk.risk_per_trade_pct}% · max ${st.risk.max_open_positions} pos`),
         el("td", { class: "wrap-cell", text: decision }),
-        el("td", {}, btn));
+        el("td", {}, btn, auto));
     }, 9, "No strategies in the configuration.");
 
     rows($("positions"), positions, (p) => el("tr", {},
@@ -156,9 +162,126 @@
       el("td", { class: `num ${tone(t.pnl)}`, text: money(t.pnl, true) }), td(t.r_multiple == null ? "–" : num(t.r_multiple), "num"),
       el("td", { class: "wrap-cell", text: t.exit_reason })), 11, "No closed paper or live trades yet.");
 
+    renderDetails(s);
     if (!formsReady) setupForms(s);
     renderJob(s);
   }
+
+  // ---------- strategy details (strategies with a settings schema / report) ----------
+  function renderDetails(s) {
+    const list = s.strategies.filter((st) => st.has_settings);
+    $("details-section").hidden = !list.length;
+    $("details").replaceChildren(...list.map((st) => {
+      const e = st.engine || {};
+      const rep = e.strategy_state || {};
+      const hist = st.history || {};
+      const perf = hist.performance || {};
+      const kids = [el("h3", {}, document.createTextNode(`${st.name} `),
+        el("span", { class: `pill ${st.mode}`, text: st.mode }), document.createTextNode(` ${st.running ? "running" : "stopped"} · ${st.symbols.join(", ")}`))];
+      kids.push(el("div", { class: "tiles" },
+        tile("Trades", String(perf.trades || 0)), tile("Win rate", pct(perf.win_rate)),
+        tile("Avg win", money(perf.avg_win)), tile("Avg loss", money(perf.avg_loss)),
+        tile("Profit factor", num(perf.profit_factor)), tile("Max drawdown", money(perf.max_drawdown)),
+        tile("Net P&L", money(perf.net_pnl, true), tone(perf.net_pnl)), tile("Avg hold (days)", num(perf.avg_holding_days, 1))));
+      const latest = Object.values(rep.latest || {});
+      kids.push(el("h4", { text: "Latest weekly evaluation" }), table(latest.map((r) => ({
+        symbol: r.symbol, week: r.week, setup: r.ok ? "VALID" : "no", failed: (r.failed || []).join(", ") || "–",
+        "EMA fast": r.levels?.ema_fast, "EMA slow": r.levels?.ema_slow, "weekly RSI": r.levels?.rsi_weekly,
+        trigger: r.trigger, "initial stop": r.stop })), ["symbol", "week", "setup", "failed", "EMA fast", "EMA slow", "weekly RSI", "trigger", "initial stop"]));
+      kids.push(el("h4", { text: "Detected weekly setups" }), (rep.setups || []).length ? table(rep.setups.map((r) => ({
+        symbol: r.symbol, week: r.week, "hammer O/H/L/C": r.hammer ? `${num(r.hammer.o)} / ${num(r.hammer.h)} / ${num(r.hammer.l)} / ${num(r.hammer.c)}` : "–",
+        "body high": r.levels?.body_high, trigger: r.trigger, "initial stop": r.stop, support: r.levels?.support_ema })),
+        ["symbol", "week", "hammer O/H/L/C", "body high", "trigger", "initial stop", "support"]) : el("p", { class: "muted", text: "None since the strategy started." }));
+      const pending = (e.open_orders || []).filter((o) => o.intent === "entry");
+      kids.push(el("h4", { text: "Pending entry orders" }), pending.length ? table(pending.map((o) => ({
+        symbol: o.symbol, type: o.type, qty: o.qty, stop: o.stop_price, limit: o.limit_price, tif: o.tif, status: o.status,
+        "bars alive": o.bars_alive })), ["symbol", "type", "qty", "stop", "limit", "tif", "status", "bars alive"]) : el("p", { class: "muted", text: "None." }));
+      const pos = e.positions || [];
+      kids.push(el("h4", { text: "Open positions" }), pos.length ? el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, ...["Symbol", "Qty", "Avg", "Mark", "Initial stop", "Current stop", "Trailing", "Daily RSI", "Open P&L"].map((h) => el("th", { text: h })))),
+        el("tbody", {}, ...pos.map((p) => { const m = (p.meta || {}).wept || {}; return el("tr", {},
+          td(p.symbol), td(p.qty, "num"), td(num(p.avg_price), "num"), td(num(p.mark), "num"), td(num(p.initial_stop), "num"),
+          td(num(p.stop), "num"), el("td", {}, el("span", { class: `pill ${m.trail_mode || "weekly"}`, text: m.trail_mode || "weekly" })),
+          td(num(m.daily_rsi, 1), "num"), el("td", { class: `num ${tone(p.open_pnl)}`, text: money(p.open_pnl, true) })); })))) :
+        el("p", { class: "muted", text: "Flat." }));
+      kids.push(el("h4", { text: `Completed trades (${hist.mode || st.mode})` }), (hist.trades || []).length ? table(hist.trades.map((t) => ({
+        exit: when(t.exit_ts), symbol: t.symbol, qty: t.qty, entry: t.entry_price, "exit px": t.exit_price, pnl: t.pnl, R: t.r_multiple,
+        reason: t.exit_reason })), ["exit", "symbol", "qty", "entry", "exit px", "pnl", "R", "reason"]) : el("p", { class: "muted", text: "None yet." }));
+      kids.push(el("h4", { text: "Execution and error log" }), el("pre", { class: "log" }, ...((hist.events || []).length ? hist.events.map((ev) =>
+        el("div", { class: ev.level === "error" ? "error" : "", text: `${when(ev.ts)}  ${ev.level}  ${ev.message}` })) : [document.createTextNode("No events.")])));
+      if (hist.error || rep.error) kids.push(el("p", { class: "neg", text: hist.error || rep.error }));
+      return el("div", { class: "detail-block" }, ...kids);
+    }));
+    const sel = $("set-name");
+    const names = list.map((st) => st.name);
+    $("settings-section").hidden = !names.length;
+    if ([...sel.options].map((o) => o.value).join() !== names.join()) {
+      sel.replaceChildren(...names.map((n) => el("option", { value: n, text: n })));
+    }
+  }
+
+  // ---------- strategy settings form ----------
+  let settings = null;
+  function fieldInput(f, value, locked) {
+    const id = `set-${f.path.replace(/\W/g, "-")}`;
+    let input;
+    if (f.type === "bool") {
+      input = el("input", { type: "checkbox", id });
+      input.checked = !!value;
+    } else if (f.type === "select") {
+      input = el("select", { id }, ...f.options.map((o) => el("option", { value: o, text: o || "(framework default)" })));
+      input.value = value == null ? "" : value;
+    } else {
+      input = el("input", { id, type: f.type === "int" || f.type === "float" ? "number" : "text",
+        step: f.type === "int" ? "1" : f.type === "float" ? "any" : null, min: f.min, max: f.max });
+      input.value = value == null ? "" : Array.isArray(value) ? value.join(", ") : value;
+    }
+    input.dataset.path = f.path;
+    input.dataset.type = f.type;
+    input.disabled = locked;
+    const hint = f.help || (locked ? "set in framework.yaml" : null);
+    return f.type === "bool"
+      ? el("label", { class: `bool${locked ? " locked" : ""}`, for: id }, input, document.createTextNode(f.label))
+      : el("label", { class: locked ? "locked" : null, for: id }, document.createTextNode(f.label), input,
+        hint ? el("span", { class: "hint", text: hint }) : null);
+  }
+
+  async function loadSettings() {
+    const name = $("set-name").value;
+    if (!name) return;
+    try {
+      settings = await api(`/api/framework/strategy-settings/${encodeURIComponent(name)}`);
+    } catch (e) { say(e.message, true); return; }
+    $("set-file").textContent = `${settings.file}${settings.running ? " · stop the strategies before saving" : ""}`;
+    $("set-form").replaceChildren(...settings.schema.map((g) => el("fieldset", {}, el("legend", { text: g.group }),
+      ...g.fields.map((f) => fieldInput(f, settings.values[f.path], settings.locked.includes(f.path))))));
+    $("set-save").disabled = false;
+  }
+
+  async function saveSettings() {
+    if (!settings) return;
+    const values = {};
+    for (const input of $("set-form").querySelectorAll("[data-path]")) {
+      if (input.disabled) continue;
+      const t = input.dataset.type;
+      values[input.dataset.path] = t === "bool" ? input.checked : input.value;
+    }
+    let confirmLive = false;
+    if (values.mode === "live" && settings.values.mode !== "live") {
+      if (!confirm("Switch this strategy to LIVE trading? Real orders still also need framework.live_confirm and DRY_RUN=false.")) return;
+      confirmLive = true;
+    }
+    say("Saving settings…");
+    try {
+      settings = await api("/api/framework/strategy-settings", { name: settings.name, values, confirm_live: confirmLive });
+      say(`Saved ${settings.saved} and reloaded the configuration.`);
+      formsReady = false;
+      await loadSettings();
+    } catch (e) { say(e.message, true); }
+    refresh();
+  }
+  $("set-load").addEventListener("click", loadSettings);
+  $("set-save").addEventListener("click", saveSettings);
 
   function setupForms(s) {
     formsReady = true;
@@ -200,9 +323,12 @@
     if (busy && job.kind === "backtest") btBox.replaceChildren(el("p", { class: "muted", text: `Running backtest ${job.label}…` }));
     else if (job && job.kind === "backtest" && job.status === "failed") btBox.replaceChildren(el("p", { class: "neg", text: job.error }));
     else if (bt) {
+      const perStrategy = Object.entries(bt.by_strategy || {}).map(([name, metrics]) =>
+        el("div", { class: "strategy-metrics" }, el("h3", { text: `${name} performance` }), metricTiles(metrics)));
       btBox.replaceChildren(
         el("p", { class: "muted", text: `${bt.strategies.map((x) => x.name).join(" + ")} · ${bt.start?.slice(0, 16)} → ${bt.end?.slice(0, 16)} · ${bt.elapsed_seconds}s` }),
-        metricTiles(bt.metrics), reportLinks(bt.report_urls), el("div", { class: "chart" }, curve(bt.equity.map((p) => p.equity))));
+        metricTiles(bt.metrics), ...perStrategy, reportLinks(bt.report_urls),
+        el("div", { class: "chart" }, curve(bt.equity.map((p) => p.equity))));
     }
     const op = s.last_optimization;
     const opBox = $("opt-result");

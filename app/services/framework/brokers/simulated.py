@@ -79,6 +79,12 @@ class SimulatedBroker(Broker):
             self._fill(order, last["price"], last["ts"], order.remaining, marketable=True)
         return order
 
+    def adopt(self, order: Order) -> None:
+        if order.status.is_open and order.remaining > 0:
+            order.status = OrderStatus.WORKING if order.status is OrderStatus.NEW else order.status
+            order.broker_order_id = order.broker_order_id or order.id
+            self.orders[order.id] = order
+
     def cancel_order(self, order: Order) -> bool:
         if not order.status.is_open:
             return False
