@@ -1,4 +1,4 @@
-# Trading portal
+# Trading portal 2026
 
 Local web portal for the options dashboard, the Tastytrade order ticket and the three strategies
 (SPX iron condor, momentum scaling on SPY / QQQ / TQQQ, and the Strategy Builder). It is a Flask app with Jinja
