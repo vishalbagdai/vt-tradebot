@@ -80,8 +80,10 @@ DEFAULT_STRATEGY = {
     "class": None,
     "module": None,               # import path of a strategy kept outside app/services/framework/strategy/
     "enabled": True,
+    "auto_execute": True,
     "mode": None,                 # None = the framework's mode
     "broker": "paper",            # broker used in live mode (paper mode always simulates fills)
+    "account_id": "configured",   # logical account identity; broker credentials/account remain shared
     "data_provider": "yahoo",
     "symbols": [],
     "timeframe": "5m",
@@ -327,6 +329,10 @@ def validate_strategy(cfg: dict) -> None:
         errors.append("class is required (the registered strategy name, e.g. ema_pullback_short)")
     if not cfg.get("symbols"):
         errors.append("symbols must list at least one ticker")
+    if not isinstance(cfg.get("auto_execute"), bool):
+        errors.append("auto_execute must be true or false")
+    if not isinstance(cfg.get("account_id"), str) or not cfg["account_id"].strip():
+        errors.append("account_id must be a non-empty string")
     try:
         timeframes.seconds(cfg["timeframe"])
     except ValueError as exc:

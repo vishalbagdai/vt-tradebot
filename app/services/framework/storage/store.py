@@ -160,6 +160,12 @@ class Store:
         rows = self._rows("SELECT body FROM positions WHERE mode=?", (mode or self.mode,))
         return [json.loads(r["body"]) for r in rows]
 
+    def open_orders(self, strategy: str, mode: str | None = None) -> list[dict]:
+        """Orders of a strategy still new / working / partially filled (restored after a restart)."""
+        rows = self._rows("SELECT body FROM orders WHERE strategy=? AND mode=? AND status IN "
+                          "('new','working','partial') ORDER BY created_at", (strategy, mode or self.mode))
+        return [json.loads(r["body"]) for r in rows]
+
     def trades(self, strategy: str | None = None, limit: int = 200) -> list[dict]:
         if strategy:
             return self._rows("SELECT * FROM trades WHERE strategy=? ORDER BY exit_ts DESC LIMIT ?", (strategy, limit))
@@ -171,7 +177,9 @@ class Store:
     def executions(self, limit: int = 200) -> list[dict]:
         return self._rows("SELECT * FROM executions ORDER BY ts DESC LIMIT ?", (limit,))
 
-    def events(self, limit: int = 100) -> list[dict]:
+    def events(self, limit: int = 100, strategy: str | None = None) -> list[dict]:
+        if strategy:
+            return self._rows("SELECT * FROM events WHERE strategy=? ORDER BY id DESC LIMIT ?", (strategy, limit))
         return self._rows("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
 
     def metrics(self, kind: str | None = None, limit: int = 50) -> list[dict]:

@@ -10,10 +10,56 @@ once. Built on the portal's Tastytrade client, Yahoo feeds, trade controls, Slac
 ```bash
 python -m app.services.framework list                                        # configured strategies
 python -m app.services.framework backtest ema_pullback_short --days 59       # Yahoo 5m history
+python -m app.services.framework backtest weekly_ema_pullback --days 3650    # completed weekly bars
 python -m app.services.framework optimize ema_pullback_short --method grid
 python -m app.services.framework --mode paper run                            # headless paper trading
 python main.py                                                               # dashboard: /framework
 ```
+
+## Weekly EMA Pullback
+
+`configs/framework/strategies/weekly_ema_pullback.yaml` is an independent plug-in configuration. It defaults to
+10/20 weekly EMAs, both directions, a 10% stop and 5% take-profit. EMA periods and exit percentages are configurable.
+Yahoo daily candles are aggregated into Monday-aligned weekly bars; the strategy only evaluates completed weeks.
+Automatic order submission is off by default, so it can monitor and record signals without placing orders. Toggle
+automatic execution for this strategy in the framework dashboard when appropriate. Its account label points to the
+framework's existing configured account; the current broker setup uses one shared account.
+
+## Weekly EMA Pullback + Daily Trailing Stop (`weekly_ema_pullback_trail`)
+
+`strategy/weekly_ema_pullback_trail/`, configured in `configs/framework/strategies/weekly_ema_pullback_trail.yaml`
+(paper mode by default). Long only, stocks and ETFs. It runs on completed **daily** bars and builds completed
+weekly candles from them (`weekly.py`: a week completes on its Friday bar, or on the next bar after a holiday
+Friday, so it never looks ahead).
+
+| Step | Rule (every number is a `params:` setting, see `settings.py`) |
+|---|---|
+| Trend | completed weekly close > weekly slow EMA (200), and EMA fast (100) > slow when `require_fast_above_slow` |
+| Pullback | a weekly low in the last `pullback_lookback_weeks` came within `support_tolerance_pct` of the support EMA (`support_ema: slow`) |
+| Support holds | `support_confirmation`: `touch` / `close_above` (no weekly close below the EMA in the window) / `reclaim` (an earlier close broke below by at most `max_break_pct`, the hammer week closed back above) |
+| Weekly RSI | `rsi_rule`: `below_threshold` (RSI < 35 within `rsi_lookback_weeks`) or `cross_above_threshold` |
+| Hammer | the completed week: lower wick >= `hammer_min_lower_wick_body_ratio` x body, upper wick <= `hammer_max_upper_wick_body_ratio` x body, body `hammer_min_body_pct`..`hammer_max_body_pct` % of the range, bullish close, low within `hammer_max_distance_pct` of the EMA |
+| Entry | GTC buy stop (or stop-limit) at **body high** (max(open, close)) + `entry_buffer_ticks` / `entry_buffer_pct`, valid `entry_valid_days` daily bars. One order per hammer week (strategy memory + persisted `client_id`) |
+| Initial stop | `swing_low` of the pullback window, or `support_break_candle` (low of the latest week that broke below the EMA), minus `stop_buffer_*`; rejected when not below the trigger or wider than `max_initial_risk_pct` |
+| Weekly trail | each completed week (entry week onwards): stop -> that week's low |
+| Daily trail | once the daily RSI crosses above `daily_rsi_activation` (70) on a completed daily bar: stop -> each completed day's low; stays on (`daily_trail_sticky`) |
+| Exit | the protective stop (bars and live quotes), emergency stop, account shutdown loss |
+
+Sizing and limits are the framework's: `risk.sizing: percent_risk` (entry to initial stop), `capital` (allocation),
+`max_position_value_pct`, `max_open_positions`, `max_risk_exposure_pct`, the account limits and live order checks.
+The engine applies a trailing proposal only when it tightens the stop (`Strategy.update_stop`).
+
+Dashboard (`/framework`): **Strategy details** shows the latest weekly evaluation, detected setups, pending entries,
+initial / current stop, weekly or daily trailing mode, completed trades, performance and the strategy's log.
+**Strategy settings** edits the YAML (validated; previous file kept as `.bak`; strategies must be stopped).
+
+Enable in paper mode: keep `mode: paper`, start the portal (`python main.py`), open `/framework`, press **Start** on
+`weekly_ema_pullback_trail` (or `python -m app.services.framework --mode paper run`). Backtest:
+`python -m app.services.framework backtest weekly_ema_pullback_trail --days 3650`.
+
+Known limits: daily candles are "decided" at 15:50 ET by the portal's `CandleFeed`; stops are watched by the running
+bot (no resting broker stop order); `daily_rsi_trigger: intraday` is not supported yet; there is no buying-power check
+beyond the capital and position-value caps; `account_id` is a label (one shared Tastytrade account).
 
 ## The one mode switch
 
@@ -58,7 +104,7 @@ dashboard. The engine does everything else: generic filters, order types, sizing
 
 | Block | Keys |
 |---|---|
-| top | `name`, `class`, `enabled`, `mode`, `broker`, `data_provider`, `symbols`, `timeframe` (tick, Ns, Nm, Nh, 1d), `warmup_bars`, `capital` |
+| top | `name`, `class`, `enabled`, `auto_execute`, `account_id`, `mode`, `broker`, `data_provider`, `symbols`, `timeframe` (tick, Ns, Nm, Nh, 1d, 1w), `warmup_bars`, `capital` |
 | switches | `use_vwap`, `use_ema_filter`, `use_adx_filter`, `use_volume_filter`, `use_rsi_filter`, `use_macd_filter`, `use_session_filter`, `use_regime_filter`, `enable_vwap_filter`, `enable_volume_filter`, `enable_adx_filter`, `use_trailing_stop`, `use_take_profit`, `use_stop_loss`, `use_runner`, `use_time_stop`, `use_session_close` |
 | `params` | anything the strategy reads (e.g. `pullback_lookback`, `entry_offset_ticks`) |
 | `indicators` | `ema` / `sma` `{enabled, lengths: {fast: 28, medium: 50, slow: 200}}` -> `ema_fast` ...; `vwap`; `macd {fast, slow, signal}`; `rsi {length}`; `adx {length}`; `atr {length}`; `bollinger {length, std}`; `volume {average_length}` |

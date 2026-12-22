@@ -1,0 +1,99 @@
+# Weekly Trend with Daily Momentum - Weekly EMA Pullback and Daily Trailing Stop
+# (app/services/framework/strategy/weekly_ema_pullback_trail/). Every parameter and its meaning:
+# app/services/framework/strategy/weekly_ema_pullback_trail/settings.py (DEFAULT_PARAMS) and the framework README.
+# The /framework dashboard settings form may rewrite this file (the previous version is kept as .bak).
+name: weekly_ema_pullback_trail
+class: weekly_ema_pullback_trail
+enabled: true
+auto_execute: true
+mode: paper
+account_id: configured
+broker: tastytrade
+data_provider: yahoo
+symbols: [SPY, QQQ]
+timeframe: 1d
+warmup_bars: 1300
+capital: 25000
+params:
+  weekly_fast_ema: 100
+  weekly_slow_ema: 200
+  require_fast_above_slow: true
+  min_weekly_bars: 210
+  support_ema: slow
+  pullback_lookback_weeks: 4
+  support_tolerance_pct: 1.0
+  support_confirmation: close_above
+  max_break_pct: 5.0
+  weekly_rsi_period: 14
+  weekly_rsi_threshold: 35.0
+  rsi_lookback_weeks: 3
+  rsi_rule: below_threshold
+  hammer_min_lower_wick_body_ratio: 2.0
+  hammer_max_upper_wick_body_ratio: 0.5
+  hammer_min_body_pct: 5.0
+  hammer_max_body_pct: 40.0
+  hammer_require_bullish: true
+  hammer_require_near_support: true
+  hammer_max_distance_pct: 2.0
+  entry_reference: body_high
+  entry_buffer_ticks: 1
+  entry_buffer_pct: 0.0
+  entry_order_type: stop
+  entry_valid_days: 5
+  entry_tif: gtc
+  initial_stop_method: swing_low
+  stop_buffer_ticks: 1
+  stop_buffer_pct: 0.0
+  max_initial_risk_pct: 25.0
+  trail_buffer_ticks: 0
+  daily_rsi_period: 14
+  daily_rsi_activation: 70.0
+  daily_rsi_trigger: cross_on_close
+  daily_trail_sticky: true
+  daily_trail_revert_below: 50.0
+  week_end_weekday: 4
+indicators:
+  ema: {enabled: false}
+  atr: {enabled: true, length: 14}
+filters:
+  session: {enabled: false}
+entries:
+  allow_long: true
+  allow_short: false
+  order_types: {market: false, limit: false, stop: true, stop_limit: true}
+  fallback_type: stop_limit
+  stop_limit_offset_ticks: 5
+  max_entries_per_day: 0
+  cooldown_bars: 0
+exits:
+  stop_loss: {enabled: true, method: signal}
+  take_profit: {enabled: false}
+  trailing_stop: {enabled: false}
+  session_close: {enabled: false}
+  daily_max_loss: {enabled: false}
+risk:
+  sizing: percent_risk
+  risk_per_trade_pct: 1.0
+  max_qty: 5000
+  max_position_value_pct: 50
+  max_open_positions: 3
+  max_risk_exposure_pct: 5
+  max_daily_loss_pct: 3
+costs:
+  tick_size: 0.01
+  commission_per_share: 0.0
+  commission_per_order: 0.0
+  slippage_ticks: 2
+  spread_ticks: 1
+  market_fill: next_open
+  intrabar_priority: stop_first
+backtest:
+  provider: yahoo
+  days: 3650
+optimization:
+  method: grid
+  objective: profit_factor
+  min_trades: 5
+  parameters:
+    params.support_tolerance_pct: {values: [0.5, 1.0, 2.0]}
+    params.weekly_rsi_threshold: {values: [35, 40, 45]}

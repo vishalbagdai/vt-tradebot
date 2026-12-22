@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +21,7 @@ from app.services.framework.brokers import create_live_broker
 from app.services.framework.brokers.tastytrade import TastytradeBroker, is_transient, with_retry
 from app.services.framework.core.config import DEFAULT_FRAMEWORK
 from app.services.framework.core.models import Intent, Order, OrderSide, OrderStatus, OrderType, Side
+from app.services.framework.core.timeframes import ET
 from app.services.framework.data.base import BarStream, DataError
 from app.services.framework.data.providers import (TastytradeDataProvider, YahooDataProvider, create_provider,
                                                    create_providers)
@@ -331,6 +333,7 @@ class DataTests(unittest.TestCase):
         self.assertEqual(feed.asked, ("1h", 30))
         self.assertEqual(y._native("4h"), "1h")
         self.assertEqual(y._native("10m"), "5m")
+        self.assertEqual(y._native("1w"), "1d")
         with self.assertRaises(DataError):
             y._native("5s")
         self.assertEqual(y.get_live_data("SPY", "5m")["price"], 1.5)
@@ -350,6 +353,38 @@ class DataTests(unittest.TestCase):
         self.assertIs(provs["t"].fallback, provs["y"])
         with self.assertRaises(ValueError):
             create_provider("x", {"type": "bloomberg"})
+
+    def test_yahoo_weekly_provider_uses_completed_daily_weeks(self):
+        days = []
+        first_monday = datetime(2026, 9, 7, tzinfo=ET)
+        for i in range(10):
+            day = first_monday + timedelta(days=i)
+            if day.weekday() < 5:
+                days.append(bar(len(days), 100 + i, 102 + i, 99 + i, 101 + i,
+                                start=day.timestamp(), step=86400))
+        current_monday = first_monday + timedelta(days=14)
+        days.append(bar(len(days), 120, 122, 119, 121, start=current_monday.timestamp(), step=86400))
+
+        class DailyFeed:
+            def history(self, symbol, timeframe, requested_days):
+                self.history_timeframe = timeframe
+                return days
+
+            def candles(self, symbol, timeframe, now):
+                self.live_timeframe = timeframe
+                return days, 121
+
+        feed = DailyFeed()
+        clock = Clock((current_monday + timedelta(hours=12)).timestamp())
+        provider = YahooDataProvider(feed, clock=clock)
+        history = provider.get_historical_data("SPY", "1w", days=30)
+        live = provider.get_live_data("SPY", "1w")
+
+        self.assertEqual(feed.history_timeframe, "1d")
+        self.assertEqual(feed.live_timeframe, "1d")
+        self.assertEqual(len(history), 2)
+        self.assertEqual(len(live["bars"]), 2)
+        self.assertTrue(all(b["t"] < current_monday.timestamp() for b in history + live["bars"]))
 
 
 class ManagerTests(unittest.TestCase):
@@ -416,6 +451,32 @@ strategies:
         with self.assertRaises(ValueError):
             m.strategy_cfg("nope")
         m.reload()
+        m.shutdown()
+
+    def test_auto_execute_toggle_is_strategy_scoped_and_persistent(self):
+        m = self.manager()
+        framework_file = m.config_path
+        text = framework_file.read_text(encoding="utf-8")
+        text = text.replace("  - file: s.yaml\n", "  - file: s.yaml\n  - file: s.yaml\n    name: pb2\n", 1)
+        framework_file.write_text(text, encoding="utf-8")
+        m.reload()
+        api = FrameworkApi(m)
+        self.assertEqual(api.post("/api/framework/auto-execute", {"name": "pb", "enabled": False})[0], 200)
+        self.assertFalse(m.strategy_cfg("pb")["auto_execute"])
+        self.assertTrue(m.strategy_cfg("pb2")["auto_execute"])
+        self.assertFalse(m._store("paper").get_state("framework:auto_execute:pb")["enabled"])
+
+        m.reload()
+        self.assertFalse(m.strategy_cfg("pb")["auto_execute"])
+        self.assertTrue(m.strategy_cfg("pb2")["auto_execute"])
+        self.assertEqual(m.start("pb")["started"], ["pb"])
+        self.assertEqual(m.start("pb2")["started"], ["pb2"])
+        self.assertEqual(api.post("/api/framework/auto-execute", {"name": "pb", "enabled": True})[0], 200)
+        self.assertTrue(m.runners["pb"].engine.cfg["auto_execute"])
+        self.assertTrue(m.runners["pb2"].engine.cfg["auto_execute"])
+        self.assertEqual(api.post("/api/framework/auto-execute", {"name": "pb", "enabled": "true"})[0], 400)
+        self.assertEqual(m.stop("pb"), {"stopped": ["pb"]})
+        self.assertTrue(m.runners["pb2"].running)
         m.shutdown()
 
     def test_live_needs_confirmation_and_shutdown_rule(self):

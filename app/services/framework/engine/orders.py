@@ -58,6 +58,16 @@ class OrderEngine:
         self._save(order)
         return order
 
+    def adopt(self, order: Order) -> None:
+        """Track a working order restored from the store after a restart (it is not sent again)."""
+        self.orders[order.id] = order
+        self.client_ids.add(order.client_id)
+        self.broker.adopt(order)
+        if self.log:
+            self.log.event("order", f"restored working {order.intent.value} order {order.id} "
+                                    f"({order.type.value} {order.side.value} {order.qty} {order.symbol})",
+                           strategy=self.strategy, order_id=order.id, client_id=order.client_id)
+
     def updated(self, order: Order) -> None:
         order.updated_ts = self._clock()
         self._save(order)

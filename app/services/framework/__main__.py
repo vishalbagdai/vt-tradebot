@@ -52,7 +52,7 @@ def cmd_validate(args) -> int:
     from app.services.framework.strategy import registry
     cfg = fwconfig.load_framework(args.config, mode=args.mode)
     for st in cfg["strategies"]:
-        registry.get(st["class"], st.get("module"))
+        registry.create(st)  # constructs the strategy: runs its own parameter validation too
     print(f"OK: {len(cfg['strategies'])} strategy config(s), mode {cfg['framework']['mode']}")
     return 0
 

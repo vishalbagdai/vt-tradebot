@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.services.framework.core.config import resolve_path
-from app.services.framework.core.timeframes import ET, resample, seconds, ticks_to_bars
+from app.services.framework.core.timeframes import ET, bucket, resample, seconds, ticks_to_bars
 from app.services.framework.data.base import DataError, DataProvider, filter_range
 
 YAHOO_NATIVE = ("1m", "2m", "5m", "15m", "30m", "1h", "1d")
@@ -25,14 +25,17 @@ YAHOO_NATIVE = ("1m", "2m", "5m", "15m", "30m", "1h", "1d")
 class YahooDataProvider(DataProvider):
     name = "yahoo"
 
-    def __init__(self, feed=None):
+    def __init__(self, feed=None, clock=time.time):
         super().__init__()
+        self._clock = clock
         if feed is None:
             from app.services.strategy_builder.data import CandleFeed
             feed = CandleFeed()
         self.feed = feed
 
     def _native(self, timeframe: str) -> str:
+        if timeframe == "1w":
+            return "1d"
         if timeframe in YAHOO_NATIVE:
             return timeframe
         n = seconds(timeframe)
@@ -46,18 +49,28 @@ class YahooDataProvider(DataProvider):
     def get_historical_data(self, symbol, timeframe, days=None, start=None, end=None):
         native = self._native(timeframe)
         if days is None and start is not None:
-            days = int((time.time() - start) / 86400) + 2
+            days = int((self._clock() - start) / 86400) + 2
         bars = self.feed.history(symbol, native, days or 30)
         if native != timeframe:
             bars = resample(bars, timeframe)
+        if timeframe == "1w":
+            cutoff = end if end is not None else self._clock()
+            completed_week = bucket(cutoff, seconds("1w"))
+            bars = [bar for bar in bars if bar["t"] < completed_week]
         return filter_range(bars, start, end)
 
     def get_live_data(self, symbol, timeframe):
         native = self._native(timeframe)
-        bars, price = self.feed.candles(symbol, native, time.time())
+        now = self._clock()
+        bars, price = self.feed.candles(symbol, native, now)
         if native != timeframe:
+            bars = resample(bars, timeframe)
+        if timeframe == "1w":
+            completed_week = bucket(now, seconds("1w"))
+            bars = [bar for bar in bars if bar["t"] < completed_week]
+        elif native != timeframe:
             span = seconds(timeframe)
-            bars = [b for b in resample(bars, timeframe) if b["t"] + span <= time.time()]
+            bars = [b for b in bars if b["t"] + span <= now]
         return {"bars": bars, "price": price}
 
     def get_quote(self, symbol):

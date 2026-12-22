@@ -1,7 +1,7 @@
 # Trading framework: architecture
 
 The framework (`app/services/framework/`) backtests, optimizes, paper trades and live trades any strategy described
-in YAML/JSON, running several strategies at once. It is built **on** the portal's existing infrastructure, not
+in YAML/JSON, running several strategies at once (including the completed-week `weekly_ema_pullback`). It is built **on** the portal's existing infrastructure, not
 next to it: Tastytrade client, Yahoo candles, trade controls, Slack, MySQL writer and Flask pages are reused.
 
 ## 1. Architecture diagram
@@ -24,7 +24,7 @@ flowchart TB
         BT[BacktestEngine]
         OPT[Optimizer<br/>grid · random · walk-forward]
         SE[StrategyEngine<br/>same code for backtest / paper / live]
-        STRAT[Strategy plug-ins<br/>ema_pullback_short · ema_crossover · ...]
+        STRAT[Strategy plug-ins<br/>ema_pullback_short · ema_crossover · weekly_ema_pullback · weekly_ema_pullback_trail · ...]
         SIG[Signal engine<br/>filters + entry rules]
         RISK[Risk engine<br/>sizing · limits · order validation]
         EXIT[Exit module<br/>SL · TP · runner · trailing · EMA · time · session · daily loss]
@@ -117,7 +117,9 @@ flowchart TB
 8. **Sizing.** The configured sizing method runs, then the caps (`max_qty`, position value, exposure budget).
 9. **Risk checks.** Trade controls, emergency stop, circuit breaker, stale data, strategy and account daily
    loss, position limits and order validation.
-10. **Order.** The order is sent with an idempotent `client_id`.
+10. **Order.** When `auto_execute` is on, the order is sent with an idempotent `client_id`; otherwise the
+    validated signal is recorded without submitting an order. Orders include strategy, config-version, signal,
+    account-label and position identifiers in their stored metadata.
 
 Backtests feed bars from history (`BacktestEngine`). Paper and live trading feed them from `BarStream` and check
 quotes every `monitor_seconds` (`StrategyRunner`). Paper mode always uses `SimulatedBroker`. Live mode uses the
@@ -129,7 +131,7 @@ strategy's configured broker.
 |---|---|---|
 | Broker integration | `app/services/tasty_trading.py` `TastyTrader`: OAuth / session login, 401 re-login, account pinning, `DRY_RUN`, OCC symbols, equity market orders, cancel, order status | `brokers/tastytrade.py` adapter wraps it unchanged. `build_equity_order` / `place_equity` were **extended** (backward compatible) with Limit / Stop / Stop Limit and time in force. `positions()` and `balances()` were added |
 | Order fill polling | `momentum_scaling.TastyEquityBroker._wait_for_fill` (blocking) | Same fill math in `TastytradeBroker.sync_order`, non-blocking: it is polled every loop |
-| Market data | `momentum_scaling.YahooFeed`, `strategy_builder.data.CandleFeed` (1m-1d, closed candles, 15:50 daily decision), `TastyTrader.equity_quotes`, `finnhub_rsi`, `twelvedata_ema` | `YahooDataProvider` wraps `CandleFeed` (resamples 4h and other multiples). `TastytradeDataProvider` reads quotes the same way `TastyEquityBroker.get_quote` does, falling back to Yahoo. Finnhub and TwelveData only serve indicator overlays and are not used |
+| Market data | `momentum_scaling.YahooFeed`, `strategy_builder.data.CandleFeed` (1m-1d, closed candles, 15:50 daily decision), `TastyTrader.equity_quotes`, `finnhub_rsi`, `twelvedata_ema` | `YahooDataProvider` wraps `CandleFeed` and aggregates completed daily candles into Monday-aligned weekly bars. `TastytradeDataProvider` reads quotes the same way `TastyEquityBroker.get_quote` does, falling back to Yahoo. Finnhub and TwelveData only serve indicator overlays and are not used |
 | Websockets | **None in the repository**: every feed is polled over HTTP | `data/base.py` `BarStream` adds subscribe/unsubscribe, reconnect with exponential backoff and last-update times on top of polling. A push provider (DXLink) only has to override `subscribe` (see the migration plan) |
 | Indicators | `strategy_builder/indicators.py`: EMA, SMA, RSI, ATR, Bollinger, VWAP, average volume, return stdev | Used directly. **MACD and ADX were added there**, so the Strategy Builder can use them too |
 | Credentials / secrets | Windows environment variables through `config.py`; non-secret settings in `.env` (`tasty_trading.ensure_env_file`) | Framework configs never contain secrets: `${NAME}` is resolved from the environment, then `.env` |
@@ -151,7 +153,7 @@ app/services/framework/
   core/
     config.py              YAML/JSON loading, ${ENV} secrets, defaults, flat switches, validation
     models.py              Order, Fill, Signal, Trade, Check, enums
-    timeframes.py          tick..1d, sessions, ticks->bars, resampling
+    timeframes.py          tick..1w, sessions, ticks->bars, resampling
     logging.py             structured JSON logging
   strategy/
     base.py                Strategy base class + BarContext
@@ -159,6 +161,8 @@ app/services/framework/
     registry.py            `class:` name -> Strategy subclass
     ema_pullback_short.py  the requested example strategy
     ema_crossover.py       a second strategy for multi-strategy runs
+    weekly_ema_pullback/   independent weekly EMA pullback plug-in
+    weekly_ema_pullback_trail/  weekly hammer at the 200 EMA, weekly then daily trailing stop (1d bars)
   engine/
     strategy_engine.py     per-strategy pipeline (signals, sizing, risk, orders, exits)
     risk.py  exits.py  orders.py  positions.py  portfolio.py  safety.py
@@ -223,4 +227,9 @@ These follow the conventions in `sql/README.md`: UTC `DATETIME(6)`, `id` + `crea
   timeouts, 429 and 5xx, and `TastyTrader` re-logs in after a 401.
 - **Reconciliation.** When a live runner starts, its positions are compared with the broker's. Mismatches are
   alerted, never auto-fixed.
+- **Restarts.** Open positions (with their strategy state in `meta`) and **GTC** working orders are restored
+  from the store; live orders are re-tracked through `broker.adopt()` and never re-sent. Day orders are not
+  revived (they expired with their session).
+- **Strategy-managed stops.** `Strategy.update_stop()` may propose a stop each bar; the engine applies it only
+  when it tightens the stop.
 - **Single trader.** `framework.lock` ensures only one process trades from `framework.db`.

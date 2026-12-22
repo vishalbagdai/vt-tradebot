@@ -52,6 +52,9 @@ class Broker(ABC):
     @abstractmethod
     def cancel_order(self, order: Order) -> bool: ...
 
+    def adopt(self, order: Order) -> None:
+        """Track an order that was already sent before a restart (no new order is placed)."""
+
     def sync(self) -> None:
         """Poll the status of working orders and emit fills (brokers without push updates)."""
 

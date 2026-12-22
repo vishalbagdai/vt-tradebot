@@ -70,3 +70,8 @@ strategies:
     enabled: false
     overrides:
       symbols: [QQQ]
+  - file: strategies/weekly_ema_pullback.yaml
+    enabled: true
+  # Weekly EMA pullback + daily trailing stop. On/off, watchlist and parameters live in its own file
+  # (editable from the /framework settings form) - so no `enabled:` here.
+  - file: strategies/weekly_ema_pullback_trail.yaml

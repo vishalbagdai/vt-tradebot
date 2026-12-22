@@ -71,6 +71,7 @@ class FrameworkManager:
             except Exception as exc:
                 self.cfg = fwconfig.build_framework_config({})
                 self.load_error = f"{type(exc).__name__}: {exc}"
+            self._restore_auto_execute_settings()
             fwlog.configure(self.cfg["framework"]["logging"])
             safety = self.cfg["live_safety"]
             cb = safety["circuit_breaker"]
@@ -88,6 +89,172 @@ class FrameworkManager:
             if st["name"] == name:
                 return st
         raise ValueError(f"no strategy named {name!r} in {self.config_path.name}")
+
+    def _restore_auto_execute_settings(self) -> None:
+        db_path = fwconfig.resolve_path(self.cfg["framework"]["database"]["sqlite_path"])
+        store = self._stores.get("paper")
+        if store is None and db_path.is_file():
+            store = self._store("paper")
+        if store is None:
+            return
+        for st in self.cfg["strategies"]:
+            saved = store.get_state(f"framework:auto_execute:{st['name']}")
+            if not isinstance(saved, dict):
+                continue
+            source = {k: v for k, v in st.items() if k != "auto_execute"}
+            if saved.get("config_version") == fwconfig.config_hash(source) and \
+                    isinstance(saved.get("enabled"), bool):
+                st["auto_execute"] = saved["enabled"]
+
+    def set_auto_execute(self, name: str, enabled: bool) -> dict:
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be true or false")
+        st = self.strategy_cfg(name)
+        st["auto_execute"] = enabled
+        runner = self.runners.get(name)
+        if runner is not None:
+            runner.engine.cfg["auto_execute"] = enabled
+            runner.engine.config_version = fwconfig.config_hash(st)
+        store = self._store("paper")
+        source = {k: v for k, v in st.items() if k != "auto_execute"}
+        store.set_state(f"framework:auto_execute:{name}",
+                        {"enabled": enabled, "config_version": fwconfig.config_hash(source)})
+        store.save_config(name, "strategy", fwconfig.redact(st), fwconfig.config_hash(st))
+        return {"name": name, "auto_execute": enabled}
+
+    # ---------------- dashboard settings form ----------------
+    def _strategy_source(self, name: str) -> tuple[Path, dict]:
+        """(the strategy's own YAML file, its framework.yaml entry without `file`) for strategy `name`."""
+        raw = fwconfig.load_file(self.config_path) if self.config_path.exists() else {}
+        base = self.config_path.parent
+        for entry in raw.get("strategies") or []:
+            entry = dict(entry)
+            file_ = entry.pop("file", None)
+            if not file_:
+                continue
+            path = Path(file_) if Path(file_).is_absolute() else base / file_
+            source = fwconfig.load_file(path)
+            merged = fwconfig.deep_merge(fwconfig.deep_merge(source, entry), entry.get("overrides") or {})
+            if (merged.get("name") or merged.get("class")) == name:
+                return path, entry
+        raise ValueError(f"strategy {name!r} has no file entry in {self.config_path.name}")
+
+    @staticmethod
+    def _has_settings(st: dict) -> bool:
+        try:
+            return bool(registry.get(st["class"], st.get("module")).settings_schema())
+        except Exception:
+            return False
+
+    def _strategy_history(self, st: dict) -> dict:
+        """Closed trades, performance and recent log events of one strategy (its paper / live store)."""
+        mode = st["mode"] if st["mode"] in ("paper", "live") else "paper"
+        try:
+            store = self._store(mode)
+            trades = store.trades(st["name"], limit=500)
+            events = store.events(30, strategy=st["name"])
+        except Exception as exc:
+            return {"mode": mode, "error": f"{type(exc).__name__}: {exc}", "trades": [], "events": [],
+                    "performance": {}}
+        return {"mode": mode, "trades": trades[:50], "events": events, "performance": _performance(trades)}
+
+    @staticmethod
+    def _schema_fields(schema) -> dict:
+        return {f["path"]: f for group in schema or [] for f in group["fields"]}
+
+    def strategy_settings(self, name: str) -> dict:
+        st = self.strategy_cfg(name)
+        schema = registry.get(st["class"], st.get("module")).settings_schema()
+        if not schema:
+            raise ValueError(f"{name} has no dashboard settings - edit its YAML file")
+        path, entry = self._strategy_source(name)
+        fixed = fwconfig.deep_merge({k: v for k, v in entry.items() if k != "overrides"}, entry.get("overrides") or {})
+        fields = self._schema_fields(schema)
+        return {"name": name, "file": str(path), "schema": schema,
+                "values": {p: fwconfig.get_path(st, p) for p in fields},
+                "locked": sorted(p for p in fields if fwconfig.get_path(fixed, p) is not None),
+                "running": bool(self.runners.get(name) and self.runners[name].running)}
+
+    @staticmethod
+    def _coerce_setting(field: dict, value):
+        kind, label = field["type"], field["label"]
+        if field.get("nullable") and value in (None, ""):
+            return None
+        if kind == "bool":
+            if not isinstance(value, bool):
+                raise ValueError(f"{label}: true or false")
+            return value
+        if kind in ("int", "float"):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{label}: a number is required") from None
+            if kind == "int":
+                if number != int(number):
+                    raise ValueError(f"{label}: a whole number is required")
+                number = int(number)
+            if "min" in field and number < field["min"]:
+                raise ValueError(f"{label}: at least {field['min']}")
+            if "max" in field and number > field["max"]:
+                raise ValueError(f"{label}: at most {field['max']}")
+            return number
+        if kind == "select":
+            if value not in field["options"]:
+                raise ValueError(f"{label}: one of {', '.join(o or '(framework default)' for o in field['options'])}")
+            return value or None
+        if kind == "symbols":
+            items = value if isinstance(value, list) else str(value or "").replace(",", " ").split()
+            symbols = [str(s).strip().upper() for s in items if str(s).strip()]
+            if not symbols or not all(s.replace(".", "").replace("-", "").isalnum() for s in symbols):
+                raise ValueError(f"{label}: one or more ticker symbols")
+            return symbols
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError(f"{label}: required")
+        return text
+
+    def save_strategy_settings(self, name: str, values: dict, confirm_live: bool = False) -> dict:
+        """Validate the edited fields, rewrite the strategy's YAML (previous version -> .bak) and reload."""
+        import yaml
+        with self._lock:
+            if any(r.running for r in self.runners.values()):
+                raise ValueError("stop the running strategies before saving settings (saving reloads the config)")
+            current = self.strategy_settings(name)
+            fields = self._schema_fields(current["schema"])
+            unknown = sorted(set(values) - set(fields))
+            if unknown:
+                raise ValueError(f"not editable here: {', '.join(unknown)}")
+            locked = sorted(set(values) & set(current["locked"]))
+            changed_locked = [p for p in locked if values[p] != current["values"].get(p)]
+            if changed_locked:
+                raise ValueError(f"set in {self.config_path.name} (edit it there): {', '.join(changed_locked)}")
+            path, entry = self._strategy_source(name)
+            text = path.read_text(encoding="utf-8")
+            raw = yaml.safe_load(text) or {}  # not interpolated: ${ENV} references are written back unchanged
+            for key, value in values.items():
+                if key in locked:
+                    continue
+                fwconfig.set_path(raw, key, self._coerce_setting(fields[key], value))
+            new_mode = raw.get("mode") or self.cfg["framework"]["mode"]
+            if new_mode == "live" and current["values"].get("mode") != "live" and not confirm_live:
+                raise ValueError("switching to live mode needs explicit confirmation")
+            merged = fwconfig.deep_merge(fwconfig.deep_merge(fwconfig.interpolate(raw),
+                                                             {k: v for k, v in entry.items() if k != "overrides"}),
+                                         entry.get("overrides") or {})
+            st = fwconfig.build_strategy_config(merged, self.cfg)
+            registry.create(st)  # strategy-level validation (raises ConfigError with every problem)
+            header = "".join(line + "\n" for line in text.splitlines() if line.startswith("#"))
+            if not header:
+                header = "# Written by the /framework settings form (the previous version is kept as .bak).\n"
+            path.with_name(path.name + ".bak").write_text(text, encoding="utf-8")
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(header + yaml.safe_dump(raw, sort_keys=False, default_flow_style=None), encoding="utf-8")
+            tmp.replace(path)
+            self.log.event("system", f"settings saved for {name}", strategy=name, fields=sorted(values))
+            self.reload()
+            if self.load_error:
+                raise ValueError(f"saved, but the configuration failed to reload: {self.load_error}")
+            return {"saved": str(path), **self.strategy_settings(name)}
 
     def _store(self, mode: str) -> Store:
         if mode not in self._stores:
@@ -333,12 +500,16 @@ class FrameworkManager:
             for st in self.cfg["strategies"]:
                 r = self.runners.get(st["name"])
                 row = {"name": st["name"], "class": st["class"], "mode": st["mode"], "enabled": st["enabled"],
+                       "auto_execute": st["auto_execute"], "account_id": st["account_id"],
                        "symbols": st["symbols"], "timeframe": st["timeframe"], "broker": st["broker"],
                        "data_provider": st["data_provider"], "running": bool(r and r.running),
                        "risk": {k: st["risk"][k] for k in ("sizing", "risk_per_trade_pct", "max_open_positions",
                                                            "max_risk_exposure_pct", "max_daily_loss_pct")}}
                 if r is not None:
                     row.update(engine=r.engine.snapshot(), runner=r.status())
+                row["has_settings"] = self._has_settings(st)
+                if row["has_settings"]:
+                    row["history"] = self._strategy_history(st)
                 strategies.append(row)
             trades = []
             for mode in ("paper", "live"):
@@ -366,6 +537,26 @@ class FrameworkManager:
                 "last_backtest": _brief(self.last_backtest),
                 "last_optimization": _brief_opt(self.last_optimization),
             }
+
+
+def _performance(trades: list[dict]) -> dict:
+    """Summary statistics of closed trade rows (store.trades)."""
+    pnls = [float(t.get("pnl") or 0) for t in sorted(trades, key=lambda t: t.get("exit_ts") or 0)]
+    if not pnls:
+        return {"trades": 0}
+    wins, losses = [p for p in pnls if p > 0], [p for p in pnls if p <= 0]
+    equity = peak = max_dd = 0.0
+    for p in pnls:
+        equity += p
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+    held = [(t["exit_ts"] - t["entry_ts"]) / 86400 for t in trades if t.get("exit_ts") and t.get("entry_ts")]
+    return {"trades": len(pnls), "win_rate": round(len(wins) / len(pnls) * 100, 1),
+            "avg_win": round(sum(wins) / len(wins), 2) if wins else None,
+            "avg_loss": round(sum(losses) / len(losses), 2) if losses else None,
+            "profit_factor": round(sum(wins) / -sum(losses), 3) if losses and sum(losses) < 0 else None,
+            "max_drawdown": round(max_dd, 2), "net_pnl": round(sum(pnls), 2),
+            "avg_holding_days": round(sum(held) / len(held), 1) if held else None}
 
 
 def _ts(value):

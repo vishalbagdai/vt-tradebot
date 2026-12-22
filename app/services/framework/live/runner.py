@@ -23,7 +23,7 @@ import time
 
 from app.services.framework.brokers.simulated import SimulatedBroker
 from app.services.framework.core.logging import get_logger
-from app.services.framework.core.models import Intent
+from app.services.framework.core.models import Intent, Order, OrderStatus
 from app.services.framework.core.timeframes import seconds
 from app.services.framework.engine import exits
 from app.services.framework.engine.positions import Position
@@ -90,6 +90,31 @@ class StrategyRunner:
                 n += 1
         if n:
             self.log.event("system", f"restored {n} open position(s)")
+        self.restore_orders()
+        return n
+
+    def restore_orders(self) -> int:
+        """Re-track this strategy's GTC orders that were still working when the process stopped (e.g. a multi-day
+        entry stop). They are not sent again; a live broker's next sync() reports their fills / cancels."""
+        if not self.store or not hasattr(self.store, "open_orders"):
+            return 0
+        n = 0
+        for d in self.store.open_orders(self.name, self.mode):
+            try:
+                order = Order.from_dict(d)
+            except (KeyError, ValueError, TypeError) as exc:
+                self.engine._error(f"could not restore order {d.get('id')}: {exc}")
+                continue
+            if order.id in self.engine.orders.orders or str(order.tif).lower() != "gtc":
+                continue  # day orders died with their session at the broker - only GTC orders outlive a restart
+            if self.mode == "live" and not order.broker_order_id:
+                order.status, order.reject_reason = OrderStatus.REJECTED, "never acknowledged by the broker before restart"
+                self.engine.orders.updated(order)
+                continue
+            self.engine.orders.adopt(order)
+            n += 1
+        if n:
+            self.log.event("system", f"restored {n} working order(s)")
         return n
 
     def warmup(self) -> None:

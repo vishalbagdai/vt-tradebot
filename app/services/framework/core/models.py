@@ -106,6 +106,16 @@ class Order:
                 d[k] = getattr(self, k).value
         return d
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Order":
+        """An order saved with to_dict() (e.g. a working order restored after a restart)."""
+        d = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        d["side"], d["type"] = OrderSide(d["side"]), OrderType(d["type"])
+        d["intent"], d["status"] = Intent(d["intent"]), OrderStatus(d["status"])
+        if d.get("position_side") is not None:
+            d["position_side"] = Side(d["position_side"])
+        return cls(**d)
+
 
 @dataclass
 class Fill:
@@ -141,6 +151,8 @@ class Signal:
     checks: list = field(default_factory=list)
     meta: dict = field(default_factory=dict)
     expire_after_bars: int | None = None
+    id: str = field(default_factory=lambda: new_id("sig"))
+    tif: str | None = None               # entry order time in force: None = "day"; "gtc" for multi-day entries
 
     def reference_price(self, fallback: float) -> float:
         """The price the entry is expected to fill at (used for sizing and the R:R target)."""
@@ -177,6 +189,7 @@ class Trade:
     mae: float = 0.0
     mfe: float = 0.0
     id: str = field(default_factory=lambda: new_id("trd"))
+    position_id: str | None = None
 
     def to_dict(self) -> dict:
         d = asdict(self)

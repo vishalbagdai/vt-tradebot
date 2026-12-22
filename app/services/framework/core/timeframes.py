@@ -3,22 +3,24 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
-_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-_TF = re.compile(r"^(\d+)([smhd])$")
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+_TF = re.compile(r"^(\d+)([smhdw])$")
 
 
 def seconds(tf: str) -> int:
-    """'1m' -> 60, '1h' -> 3600, '1d' -> 86400, '5s' -> 5, 'tick' -> 0."""
+    """'1m' -> 60, '1h' -> 3600, '1d' -> 86400, '1w' -> 604800, '5s' -> 5, 'tick' -> 0."""
     tf = str(tf).strip().lower()
     if tf == "tick":
         return 0
     m = _TF.match(tf)
     if not m or int(m.group(1)) <= 0:
         raise ValueError(f"unknown timeframe {tf!r} (use tick, Ns, Nm, Nh or Nd)")
+    if m.group(2) == "w" and int(m.group(1)) != 1:
+        raise ValueError(f"unknown timeframe {tf!r} (only 1w is supported)")
     return int(m.group(1)) * _UNITS[m.group(2)]
 
 
@@ -47,7 +49,11 @@ def in_window(ts: float, start, end, tz: ZoneInfo = ET) -> bool:
 
 
 def bucket(ts: float, tf_seconds: int, tz: ZoneInfo = ET) -> float:
-    """Start of the bar containing `ts`. Daily bars start at local midnight; intraday bars align to the clock."""
+    """Start of the bar containing `ts`. Weekly bars start Monday; daily bars start at local midnight."""
+    if tf_seconds == 604800:
+        d = to_local(ts, tz).date()
+        monday = d - timedelta(days=d.weekday())
+        return datetime(monday.year, monday.month, monday.day, tzinfo=tz).timestamp()
     if tf_seconds >= 86400:
         d = to_local(ts, tz)
         return datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
